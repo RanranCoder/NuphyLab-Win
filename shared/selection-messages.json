@@ -6,7 +6,7 @@
   "Esc 用于取消框选，请选其他按键。": "Esc cancels selection. Choose another key.",
   "Mac 权限": "Mac permissions",
   "仅在主动框选时截取选定区域，用于本机文字识别和提问。": "Captures only the region you select, for local text recognition and questions.",
-  "仅在启用“按住说话”并保持按住时录音。": "Records only while Hold to speak is enabled and you keep holding.",
+  "用于智能框选的按住说话，以及主动开始的语音指令。": "Used for Hold to Speak in Smart Selection and for voice commands you start.",
   "俄语": "Russian",
   "保存后，后续翻译默认使用此语言。": "Saved as the default language for future translations.",
   "保存设置": "Save settings",
@@ -31,7 +31,7 @@
   "安全输入中": "Secure input active",
   "完成": "Done",
   "密钥保存在本机钥匙串。": "Your key is stored in the local Keychain.",
-  "将录音在本机转成问题；松开后发送问题文本。": "Transcribes your question locally. Releasing submits the text.",
+  "在本机将语音问题或指令转成文字。": "Transcribes spoken questions and commands on this Mac.",
   "尚未保存此服务的 API Key，请前往设置。": "No API key is saved for this service. Open settings to add one.",
   "尚未允许": "Not allowed",
   "屏幕录制": "Screen Recording",
@@ -175,7 +175,7 @@
   "辅助功能": "Accessibility",
   "输入监控": "Input Monitoring",
   "连接成功，模型已返回测试响应。": "Connected. The model returned a test response.",
-  "连接自己的模型服务，用于智能框选。": "Connect your own model service for Smart Selection.",
+  "连接自己的模型服务，用于智能框选和语音控制。": "Connect your own model service for Smart Selection and Voice Control.",
   "选择模型": "Choose model",
   "选择模型并保存 API Key 后即可继续。": "Choose a model and save your API key to continue.",
   "通义千问": "Qwen",
@@ -264,5 +264,6 @@
   "启用的框选动作": "Enabled selection actions",
   "勾选想用的动作，滚轮只切换已勾选项。至少保留一个。": "Choose the actions to include when scrolling. Keep at least one enabled.",
   "至少保留一个动作。": "Keep at least one action enabled.",
-  "此动作已关闭，请先勾选。": "This action is disabled. Enable it first."
+  "此动作已关闭，请先勾选。": "This action is disabled. Enable it first.",
+  "此鼠标侧键已用于语音输入，请更换其中一个快捷键。": "This mouse side button is used by Voice Input. Change one of the shortcuts."
 }

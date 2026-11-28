@@ -359,7 +359,7 @@ export default function App() {
         <div className="window-lights" aria-hidden="true"><i/><i/><i/></div>
         <div className="brand"><img className="brand-symbol" src="/nuphy-studio.png" alt="" width={32} height={32}/><span>NuPhy Lab</span></div>
         <nav className="feature-sidebar-nav" aria-label={tr("主导航")}>
-          {addedFeatures.map(id=>{const feature=features.find(item=>item.id===id)!;const Icon=feature.icon;const active=id==='studio'?creative:page===id;const label=language==='en'?feature.en:feature.zh;return <button key={id} aria-label={label} title={label} className={active?'active':''} aria-current={active?'page':undefined} onClick={()=>{if(id==='music')setMusicEntry(null);if(id==='library'){setLibraryFilter('all');setLibrarySource('saved');}setPage(id);}}><Icon size={18} strokeWidth={1.5}/><span>{label}</span></button>;})}
+          {addedFeatures.map(id=>{const feature=features.find(item=>item.id===id);if(!feature)return null;/* Win S1：shared 新默认含未接线 FeatureId（key-buddy 等），无目录卡片时跳过渲染，S3 接线后由 Mac 版替换 */const Icon=feature.icon;const active=id==='studio'?creative:page===id;const label=language==='en'?feature.en:feature.zh;return <button key={id} aria-label={label} title={label} className={active?'active':''} aria-current={active?'page':undefined} onClick={()=>{if(id==='music')setMusicEntry(null);if(id==='library'){setLibraryFilter('all');setLibrarySource('saved');}setPage(id as Page);}}><Icon size={18} strokeWidth={1.5}/><span>{label}</span></button>;})}
         </nav>
         <div className="sidebar-bottom">
           <nav aria-label={language==='en'?'Feature Center':'功能中心'}><button title={language==='en'?'Feature Center':'功能中心'} aria-label={language==='en'?'Feature Center':'功能中心'} className={'feature-center-link '+(page==='features'?'active':'')} aria-current={page==='features'?'page':undefined} onClick={()=>setPage('features')}><LayoutGrid size={18} strokeWidth={1.5}/><span>{language==='en'?'Feature Center':'功能中心'}</span></button></nav>
@@ -439,7 +439,7 @@ export default function App() {
               onOffline={()=>setPage(nativeOnly ? "offline" : "studio")}
             />
           ))}
-          {page === "features" && <FeatureCenter added={addedFeatures} busy={featureBusy||!state||!!serviceError||exiting} onToggle={id=>void toggleFeature(id)} onOpen={id=>{if(id==='music')setMusicEntry(null);setPage(id);}}/>}
+          {page === "features" && <FeatureCenter added={addedFeatures} busy={featureBusy||!state||!!serviceError||exiting} onToggle={id=>void toggleFeature(id)} onOpen={id=>{if(id==='music')setMusicEntry(null);setPage(id as Page);}}/>}
           {page === "music" && <MusicLab entry={musicEntry} onLibrary={browseMusic}/>}
           {page === "typing-sounds" && <TypingSounds/>}
           {page === 'drag-convert' && <DragConvertLab/>}
