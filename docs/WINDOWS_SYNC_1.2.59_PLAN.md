@@ -201,6 +201,12 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 
 ### S5 执行记录（2026-11-28）
 - 提交：5bbc86b S5
+
+### S6 执行记录（2026-11-28，第 1 批：设置/凭据/桥契约骨架）
+- 完成内容：壳新模块 native-win/shell/src/voiceinput/——settings.rs（VoiceSettings 全字段 camelCase JSON 兼容 Mac settings.json + validated() 校验逐条对齐 Mac + Windows Credential Manager CredReadW/CredWriteW/CredDeleteW 直接绑定替代 Keychain，account="cleanup|origin"/"asr|origin"、keyStatus/credentialOrigins/validateKeyDestinations 平价）+ mod.rs（worker 线程 + 全部 20 个桥 action 契约：ready/enabled/leave/toggleRecording/cancelRecording/refreshPermissions/armInputTest/requestMicrophone/recordShortcut/cancelShortcut/saveDictionary/savePrompt/setMicrophone/openAlibabaKeyHelp/requestKeyStatus/saveSettings/copyResult/clearResult；每次 reply 携带完整 state 快照，字段与 Mac state() 对齐；saveSettings 先校验后按 origin 绑定写凭据再落盘；copyResult 复用 pocket clipboard）；main.rs 注册 mod + assets 辅助 + spawn；webview.rs voiceInput 桥从 PENDING_BRIDGES 移除并分流 worker；UI 文案 macOS 钥匙串 → Windows 凭据管理器
+- 待续（第 2 批）：WASAPI 录音管线（16k WAV + 电平）、ureq 转写/整理 API（multipart/alibaba input_audio/responses/chat 协议 + 分块）、SendInput 粘贴插入 + 失败复制、快捷键 LL 钩子转发 HotkeyToggle、cargo 单测
+- 验证：cargo check 过（9 个未接线警告）；voice-input-ui + sidebar-runtime 20/20 过
+- 偏离计划：①realtime 流式转写按计划降级为 file 模式（asrMode 保留字段，捕获时按 file 处理）②speculativeCleanup 预取随 realtime 降级暂缓 ③Win 快捷键语义改用 VK 码 + MOD_* flags（Mac Carbon 码不适用），校验保留 Esc/CapsLock/鼠标左右中键禁止
 - 完成内容：侧灯所有权模型切换到 Mac 1.2.59 sideOnly lease——
   - journal.rs：LightingBackup.sideOnly 字段 + schema 2（side-only 租约无 customColors；legacy schema-1 读者拒收 schema 2）
   - protocol.rs：新增 owned_state_matches（22 字节键盘自有段 17..22 与 alias byte 5 按 observed 保留；restore/arm 写验证从全字节 states_match 换为 owned 比较，补齐 Win 1.2.47 移植缺口）
