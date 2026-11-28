@@ -28,12 +28,12 @@ pub mod hotkeys;
 pub mod keys;
 pub mod panel;
 pub mod store;
+pub mod transfer;
 pub mod zip;
 
 pub use hotkeys::{PocketHook, PocketRuntime, SharedPocket};
 
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
-const TRANSFER_RETENTION_DAYS: i64 = 7;
 
 pub type SharedCore = Arc<Mutex<PocketCore>>;
 
@@ -55,6 +55,8 @@ pub struct PocketCore {
     pub internal_drag: bool,
     pub file_access_required_index: Option<usize>,
     pub thumbnail_cache: HashMap<String, String>,
+    pub transfer_cache_bytes: Option<i64>,
+    pub last_folder_copy: Vec<String>,
 }
 
 impl PocketCore {
@@ -82,6 +84,8 @@ impl PocketCore {
                     internal_drag: false,
                     file_access_required_index: None,
                     thumbnail_cache: HashMap::new(),
+                    transfer_cache_bytes: None,
+                    last_folder_copy: Vec::new(),
                 };
             }
             Err(message) => message,
@@ -102,6 +106,8 @@ impl PocketCore {
             internal_drag: false,
             file_access_required_index: None,
             thumbnail_cache: HashMap::new(),
+            transfer_cache_bytes: None,
+            last_folder_copy: Vec::new(),
         }
     }
 
@@ -127,6 +133,7 @@ pub enum Op {
     Recorded { session: String, kind: RecordKind, outcome: RecordedOutcome },
     RecordTimeout { session: String },
     PanelClick { position: usize },
+    Maintain,
 }
 
 #[derive(Clone)]
@@ -161,6 +168,19 @@ pub fn spawn(
         .name("pocket-worker".into())
         .spawn(move || worker_loop(worker_core, shared, data_dir, receiver, log, proxy))
         .expect("pocket worker thread");
+    // Opening Lab can expire transfers even without another ZIP (Mac
+    // PocketController.resume parity); a steady hourly tick follows.
+    let ticker = sender.clone();
+    std::thread::Builder::new()
+        .name("pocket-transfer-maintain".into())
+        .spawn(move || {
+            let _ = ticker.send(Op::Maintain);
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+                let _ = ticker.send(Op::Maintain);
+            }
+        })
+        .expect("pocket maintain thread");
     (PocketHandle { sender }, core)
 }
 
@@ -240,6 +260,10 @@ fn worker_loop(
                 }
                 let _ = proxy.send_event(UserEvent::PocketPanel { show: true });
             }
+            Op::Maintain => {
+                let mut guard = core.lock().unwrap();
+                refresh_transfer_cache(&mut guard, &data_dir);
+            }
         }
     }
 }
@@ -263,6 +287,9 @@ fn handle_ipc(
             if active {
                 if core.page_token.as_deref() != token {
                     cancel_recording(core, shared, proxy);
+                    // A freshly opened Keyboard Pocket page refreshes the
+                    // transfer cache accounting (Mac PocketController.page parity).
+                    refresh_transfer_cache(core, data_dir);
                 }
                 core.page_token = token.map(str::to_owned);
             } else if token.is_some() && core.page_token.as_deref() == token {
@@ -802,12 +829,15 @@ fn copy_slot(core: &mut PocketCore, data_dir: &Path, index: usize) {
 
 fn write_slot(core: &mut PocketCore, data_dir: &Path, index: usize, item: &PocketItem) -> Result<(), String> {
     let plain = core.settings.plain_text;
+    let mut prepared: Option<transfer::Prepared> = None;
     let payload = match item.kind.as_str() {
         "files" => {
             let paths = core.store.file_access(item)?;
             if PocketStore::needs_archive(item) {
-                let archive = build_transfer_zip(data_dir, &paths)?;
-                WritePayload::Files { paths: vec![archive] }
+                let archive = prepare_transfer(core, data_dir, &paths)?;
+                let payload = WritePayload::Files { paths: vec![archive.archive.clone()] };
+                prepared = Some(archive);
+                payload
             } else {
                 WritePayload::Files { paths }
             }
@@ -844,42 +874,33 @@ fn write_slot(core: &mut PocketCore, data_dir: &Path, index: usize, item: &Pocke
             WritePayload::Text { text }
         }
     };
-    clipboard::write_clipboard(&payload, plain)
-}
-
-/// Archives folder references into the transfer cache directory (7-day
-/// retention, Mac FolderTransfer parity) and returns the ZIP path.
-fn build_transfer_zip(data_dir: &Path, paths: &[PathBuf]) -> Result<PathBuf, String> {
-    expire_transfers(data_dir);
-    let root = data_dir.join("keyboard-pocket").join("transfer");
-    std::fs::create_dir_all(&root).map_err(|e| format!("临时文件夹不可用。 / {e}"))?;
-    let archive = root.join(format!("pocket-{}.zip", store::uuid_v4()));
-    let bytes = zip::build_zip(paths)?;
-    std::fs::write(&archive, bytes).map_err(|e| format!("临时文件夹不可用。 / {e}"))?;
-    Ok(archive)
-}
-
-fn expire_transfers(data_dir: &Path) {
-    let root = data_dir.join("keyboard-pocket").join("transfer");
-    let Ok(entries) = std::fs::read_dir(&root) else { return };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    for entry in entries.filter_map(|e| e.ok()) {
-        let cutoff = now - TRANSFER_RETENTION_DAYS * 86_400;
-        if let Ok(meta) = entry.metadata() {
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            if modified < cutoff {
-                let _ = std::fs::remove_file(entry.path());
-            }
+    let result = clipboard::write_clipboard(&payload, plain);
+    if let Some(prepared) = prepared {
+        if result.is_ok() {
+            // The exposed ZIP stays in the cache and is protected while it is
+            // the current file clipboard (retention restarts on reuse).
+            core.last_folder_copy = vec![prepared.archive.to_string_lossy().into_owned()];
+        } else {
+            // Only unpublished results are discarded.
+            transfer::discard(&prepared.job, &prepared.token);
         }
     }
+    result
+}
+
+/// Archives folder references into the transfer cache (Mac FolderTransfer
+/// parity): reuses an unchanged ZIP when possible and accounts the cache.
+fn prepare_transfer(core: &mut PocketCore, data_dir: &Path, paths: &[PathBuf]) -> Result<transfer::Prepared, String> {
+    let root = data_dir.join("keyboard-pocket");
+    let refs = (!core.last_folder_copy.is_empty()).then(|| core.last_folder_copy.clone());
+    transfer::prepare(&root, paths, refs.as_deref(), &transfer::Limits::default())
+}
+
+/// Re-scans the transfer cache: expires stale archives and records the disk
+/// usage for the Keyboard Pocket settings row.
+fn refresh_transfer_cache(core: &mut PocketCore, data_dir: &Path) {
+    let refs = (!core.last_folder_copy.is_empty()).then(|| core.last_folder_copy.clone());
+    core.transfer_cache_bytes = transfer::maintain(&data_dir.join("keyboard-pocket"), refs.as_deref());
 }
 
 fn import_files(core: &mut PocketCore, shared: &SharedPocket, index: usize) {
@@ -1165,6 +1186,7 @@ pub fn snapshot(core: &mut PocketCore, shared: &SharedPocket) -> Value {
         },
         "recording": core.recording.as_ref().map(|r| json!({ "kind": r.kind, "index": r.index })),
         "fileAccessRequiredIndex": core.file_access_required_index,
+        "transferCacheBytes": core.transfer_cache_bytes,
         "status": core.status,
         "issue": core.issue,
         "keyChoices": key_choices,

@@ -925,6 +925,8 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                     replay_handle.send(replay::Op::PowerSleep);
                 } else {
                     log.append(b"[power] resumed\n");
+                    // Waking Lab expires transfer caches too (Mac resume parity).
+                    pocket_handle.send(pocket::Op::Maintain);
                 }
             }
             Event::UserEvent(UserEvent::OsThemeChanged { dark, accent }) => {
