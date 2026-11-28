@@ -872,7 +872,7 @@ fn spawn_stream(
         .ok();
 }
 
-fn first_error_message(body: &str) -> String {
+pub fn first_error_message(body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|value| value.get("error").and_then(Value::as_str).map(str::to_owned))

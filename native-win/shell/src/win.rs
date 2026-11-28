@@ -143,6 +143,31 @@ pub fn ask_yes_no(text: &str, caption: &str) -> bool {
     result == IDYES
 }
 
+/// Folder picker (SHBrowseForFolderW; shelf auto-collect source and save-to
+/// destination). Returns None when the user cancels.
+pub fn browse_folder(title: &str) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{SHBrowseForFolderW, SHGetPathFromIDListW, BROWSEINFOW, BIF_RETURNONLYFSDIRS};
+    let mut buffer = [0u16; 260];
+    let title_wide = wide(&format!("{title}\0"));
+    let mut info: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    info.hwndOwner = std::ptr::null_mut();
+    info.lpszTitle = title_wide.as_ptr();
+    info.ulFlags = BIF_RETURNONLYFSDIRS;
+    let pidl = unsafe { SHBrowseForFolderW(&mut info) };
+    if pidl.is_null() {
+        return None;
+    }
+    let ok = unsafe { SHGetPathFromIDListW(pidl, buffer.as_mut_ptr()) != 0 };
+    unsafe { CoTaskMemFree(pidl as *mut core::ffi::c_void) };
+    if !ok {
+        return None;
+    }
+    let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+    let path = String::from_utf16_lossy(&buffer[..end]);
+    (!path.is_empty()).then(|| std::path::PathBuf::from(path))
+}
+
 pub fn show_in_explorer(path: &str) {
     let argument = format!("/select,\"{}\"", path.replace('"', ""));
     let _ = shell_execute_raw(&wide("explorer.exe"), Some(&wide(&argument)), None);
@@ -191,13 +216,29 @@ pub fn downloads_dir() -> std::path::PathBuf {
 /// The known Videos folder for replay MP4s (FOLDERID_Videos via
 /// SHGetKnownFolderPath; falls back to %USERPROFILE%\Videos).
 pub fn videos_dir() -> std::path::PathBuf {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Videos, "Videos")
+}
+
+/// The known Pictures folder for screenshot auto-collection.
+pub fn pictures_dir() -> Option<std::path::PathBuf> {
+    let dir = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Pictures, "Pictures");
+    (dir != std::path::PathBuf::from(".")) .then_some(dir)
+}
+
+/// The known Desktop folder for screenshot auto-collection fallback.
+pub fn desktop_dir() -> Option<std::path::PathBuf> {
+    let dir = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop, "Desktop");
+    (dir != std::path::PathBuf::from(".")).then_some(dir)
+}
+
+fn known_folder(folder: &windows_sys::core::GUID, fallback: &str) -> std::path::PathBuf {
     unsafe {
         use windows_sys::core::PWSTR;
-        use windows_sys::Win32::UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath};
         use windows_sys::Win32::System::Com::CoTaskMemFree;
         let mut path: PWSTR = std::ptr::null_mut();
-        if SHGetKnownFolderPath(&FOLDERID_Videos as *const _ as _, 0, std::ptr::null_mut(), &mut path) == 0 && !path.is_null() {
-            // The returned pointer is NUL-terminated; find its length.
+        if windows_sys::Win32::UI::Shell::SHGetKnownFolderPath(folder as *const _ as _, 0, std::ptr::null_mut(), &mut path) == 0
+            && !path.is_null()
+        {
             let mut length = 0usize;
             while *path.add(length) != 0 {
                 length += 1;
@@ -211,7 +252,7 @@ pub fn videos_dir() -> std::path::PathBuf {
         }
     }
     if let Some(home) = std::env::var_os("USERPROFILE") {
-        return std::path::PathBuf::from(home).join("Videos");
+        return std::path::PathBuf::from(home).join(fallback);
     }
     std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
 }

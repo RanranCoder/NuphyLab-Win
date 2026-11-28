@@ -16,6 +16,7 @@ mod pocket;
 mod power;
 mod replay;
 mod selection;
+mod shelf;
 mod theme;
 mod traymenu;
 mod updater;
@@ -105,6 +106,11 @@ pub enum UserEvent {
     /// Instant Replay pushes (worker thread → UI): phase/last-file changes.
     ReplayChanged,
     ReplayRecordTimeout { session: String },
+    /// Desktop Shelf pushes (worker thread → UI): the floating panel and
+    /// settings-page refresh notifications.
+    ShelfPanel { show: bool },
+    ShelfPanelRefresh,
+    ShelfSettingsChanged,
 }
 
 #[derive(Default)]
@@ -297,6 +303,7 @@ fn begin_terminate(
     picker_hook: &mut colorpicker::hotkeys::PickerHook,
     voicecontrol_hook: &mut voicecontrol::hotkeys::VoiceControlHook,
     replay_hook: &mut replay::hotkeys::ReplayHook,
+    shelf_hook: &mut shelf::hotkeys::ShelfHook,
     worker_slot: &WorkerSlot,
     worker_exited: &Arc<AtomicBool>,
     webview_slot: &Rc<RefCell<Option<WebView>>>,
@@ -325,6 +332,7 @@ fn begin_terminate(
     picker_hook.stop();
     voicecontrol_hook.stop();
     replay_hook.stop();
+    shelf_hook.stop();
     if let Some(webview) = webview_slot.borrow().as_ref() {
         let _ = webview.evaluate_script(
             "window.__AIR_EXITING__ = true; window.dispatchEvent(new Event('nuphylab:shutdown'));",
@@ -410,6 +418,12 @@ fn main() {
     // isolated directory and exits (QA / field-support affordance).
     if std::env::var("AIR_STUDIO_POCKET_QA").ok().as_deref() == Some("1") {
         let code = pocket::run_storage_qa(&data_dir);
+        std::process::exit(code);
+    }
+    // Desktop Shelf storage/settings QA: store round trips plus the option
+    // validation paths in an isolated directory (QA / field-support affordance).
+    if std::env::var("AIR_STUDIO_SHELF_QA").ok().as_deref() == Some("1") {
+        let code = shelf::run_storage_qa(&data_dir);
         std::process::exit(code);
     }
     // Drag Convert conversion QA: real image/zip/tar/mergePDF round trips in
@@ -552,6 +566,12 @@ fn main() {
     let voice = voiceinput::spawn(&data_dir, log.clone(), proxy.clone(), conflicts.clone());
     let mut voice_hook = voiceinput::hotkeys::VoiceHook::new(voice.hook_runtime.clone());
 
+    // 桌面临时暂存台: store/settings worker + shortcut hook + floating panel +
+    // the screen-edge drop strip (Mac ShelfDragTrigger redesign).
+    let shelf = shelf::spawn(&data_dir, log.clone(), proxy.clone(), conflicts.clone());
+    let mut shelf_hook = shelf::hotkeys::ShelfHook::new(shelf.hook_runtime.clone());
+    let mut shelf_panel = shelf::panel::Panel::create(&event_loop);
+
     // 取色器: shortcut hook + worker + the magnifier loupe and notice windows
     // (the loupe owns the resident DXGI grabber on the UI thread).
     let picker = colorpicker::spawn(&data_dir, log.clone(), proxy.clone(), conflicts);
@@ -652,6 +672,12 @@ fn main() {
                 hotkey_engine.start(proxy.clone());
                 pocket_hook.start(pocket_handle.sender());
                 drag_hook.start(&drag_core);
+                shelf_hook.start(shelf.handle.sender());
+                shelf.handle.send(shelf::Op::Ipc {
+                    id: 0,
+                    op: "serverReady".into(),
+                    values: serde_json::json!({ "base": url.clone(), "token": state.lock().unwrap().token.clone() }),
+                });
                 selection_handle.send(selection::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
                 selection_hook.start(selection_handle.sender());
                 voice_hook.start(voice.handle.sender());
@@ -661,7 +687,7 @@ fn main() {
                 voicecontrol.handle.send(voicecontrol::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
                 voicecontrol_hook.start(voicecontrol.handle.sender());
                 replay_hook.start(replay_handle.sender());
-                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone(), mycommands_handle.clone(), assist_handle.clone(), picker.handle.clone(), voicecontrol.handle.clone(), replay_handle.clone()) {
+                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone(), mycommands_handle.clone(), assist_handle.clone(), picker.handle.clone(), voicecontrol.handle.clone(), replay_handle.clone(), shelf.handle.clone()) {
                     Ok(webview) => {
                         if devtools {
                             webview.open_devtools();
@@ -723,6 +749,32 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
             }
             Event::UserEvent(UserEvent::PocketRecordTimeout { session }) => {
                 pocket_handle.send(pocket::Op::RecordTimeout { session });
+            }
+            // Desktop Shelf: panel visibility, panel data pushes and the
+            // settings-page refresh notification.
+            Event::UserEvent(UserEvent::ShelfPanel { show }) => {
+                if show {
+                    if let Ok(guard) = shelf.core.lock() {
+                        let (name, items, notice) = shelf::panel_items(&guard);
+                        shelf_panel.update(name, items, notice);
+                    }
+                    shelf_panel.show();
+                } else {
+                    shelf_panel.hide();
+                }
+            }
+            Event::UserEvent(UserEvent::ShelfPanelRefresh) => {
+                if shelf_panel.visible() {
+                    if let Ok(guard) = shelf.core.lock() {
+                        let (name, items, notice) = shelf::panel_items(&guard);
+                        shelf_panel.update(name, items, notice);
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::ShelfSettingsChanged) => {
+                if let Some(webview) = webview_slot.borrow().as_ref() {
+                    let _ = webview.evaluate_script("window.dispatchEvent(new Event('nuphylab:shelf-settings'));");
+                }
             }
             Event::UserEvent(UserEvent::SelectionOverlay { show }) => {
                 if show {
@@ -913,7 +965,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                 // only then does the shell hand over to Inno Setup.
                 pending_setup = Some(setup);
                 log.append(format!("[updater] installer verified and staged; beginning graceful exit\n").as_bytes());
-                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
+                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &mut shelf_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
             }
             Event::UserEvent(UserEvent::PowerChanged { sleeping }) => {
                 // AppHost.willSleep parity: stop capture before the machine
@@ -965,7 +1017,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                         }
                     }
                 }
-                TrayAction::Quit => begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy),
+                TrayAction::Quit => begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &mut shelf_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy),
             },
             Event::UserEvent(UserEvent::WorkerExited { code }) => {
                 worker_exited.store(true, Ordering::SeqCst);
@@ -1037,7 +1089,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                 }
             }
             Event::UserEvent(UserEvent::QaAutoQuit) => {
-                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
+                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &mut shelf_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
             }
             Event::WindowEvent { window_id, event: WindowEvent::Focused(focused), .. } if window_id == window.id() => {
                 // applicationDidBecomeActive/ResignActive parity: the editor
@@ -1078,6 +1130,35 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                 if let Ok(guard) = pocket_core.lock() {
                     pocket_panel.repaint(&guard);
                 }
+            }
+            // Desktop Shelf panel: click routes buttons to the worker (selection
+            // lives on the panel), wheel scrolls the rows, leave auto-collapses.
+            Event::WindowEvent { window_id, event: WindowEvent::MouseInput { button: tao::event::MouseButton::Left, state: tao::event::ElementState::Pressed, .. }, .. }
+                if window_id == shelf_panel.window.id() =>
+            {
+                let (x, y) = shelf_panel.client_cursor();
+                if let crate::shelf::panel::PanelHit::Button(command) = shelf_panel.click(x, y) {
+                    let ids = shelf_panel.selected_ids();
+                    shelf.handle.send(shelf::Op::PanelCommand { command: command.into(), ids });
+                }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::MouseWheel { delta, .. }, .. }
+                if window_id == shelf_panel.window.id() =>
+            {
+                let rows = match delta {
+                    tao::event::MouseScrollDelta::LineDelta(_, y) => (-y * 120.0) as i32,
+                    tao::event::MouseScrollDelta::PixelDelta(position) => -(position.y as i32),
+                    _ => 0,
+                };
+                shelf_panel.wheel(rows);
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CursorLeft { .. }, .. }
+                if window_id == shelf_panel.window.id() =>
+            {
+                shelf.handle.send(shelf::Op::PanelCursorLeft);
+            }
+            Event::RedrawRequested(window_id) if window_id == shelf_panel.window.id() => {
+                shelf_panel.draw();
             }
             // Smart Selection overlay: press → start the rubber band, move →
             // repaint, release → normalized region to the worker (which runs
