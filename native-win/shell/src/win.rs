@@ -231,6 +231,45 @@ pub fn desktop_dir() -> Option<std::path::PathBuf> {
     (dir != std::path::PathBuf::from(".")).then_some(dir)
 }
 
+/// Ranked user UI languages mapped onto the app's two interface languages.
+/// Mac AppHost.systemInterfaceLanguage semantics: walk the user's preferred
+/// languages in order, the first "zh" match → "zh-CN", the first "en" match
+/// → "en", otherwise "en".
+pub fn system_language() -> &'static str {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let mut count: u32 = 0;
+    let mut buffer = [0u16; 1024];
+    let mut length: u32 = buffer.len() as u32;
+    let ok = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut length)
+    };
+    if ok != 0 && count > 0 {
+        return map_system_languages(&buffer[..length as usize]).unwrap_or("en");
+    }
+    "en"
+}
+
+/// Pure matcher over a null-separated language-name list ("en-US\0zh-CN\0").
+fn map_system_languages(list: &[u16]) -> Option<&'static str> {
+    for entry in list.split(|&code| code == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let end = entry
+            .iter()
+            .position(|&c| c == '-' as u16 || c == '_' as u16)
+            .unwrap_or(entry.len());
+        let primary = String::from_utf16_lossy(&entry[..end]).to_ascii_lowercase();
+        if primary == "zh" {
+            return Some("zh-CN");
+        }
+        if primary == "en" {
+            return Some("en");
+        }
+    }
+    None
+}
+
 fn known_folder(folder: &windows_sys::core::GUID, fallback: &str) -> std::path::PathBuf {
     unsafe {
         use windows_sys::core::PWSTR;
@@ -255,4 +294,19 @@ fn known_folder(folder: &windows_sys::core::GUID, fallback: &str) -> std::path::
         return std::path::PathBuf::from(home).join(fallback);
     }
     std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_language_mapping() {
+        let list: Vec<u16> = "en-US\0zh-CN\0\0".encode_utf16().collect();
+        assert_eq!(map_system_languages(&list), Some("en"), "first match wins");
+        let list: Vec<u16> = "ja-JP\0zh-Hans-CN\0\0".encode_utf16().collect();
+        assert_eq!(map_system_languages(&list), Some("zh-CN"), "primary code ignores script/region");
+        let list: Vec<u16> = "fr-FR\0de-DE\0\0".encode_utf16().collect();
+        assert_eq!(map_system_languages(&list), None, "no supported language → caller falls back to en");
+    }
 }

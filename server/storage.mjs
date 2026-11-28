@@ -164,8 +164,10 @@ export const defaultSettings = {
   claudeCommandIds: [...DEFAULT_CLAUDE_COMMAND_IDS],
 };
 // R54 installations may have saved the retired navigation tool in either settings file.
+// dock-scenes is a macOS Dock tool and is not ported to Windows (no stable task-bar
+// API): saved sidebars stay valid, the id is dropped on read and on write.
 function restoreSidebarFeatures(saved) {
-  return validateSidebarFeatures(Array.isArray(saved) ? saved.filter(id => id !== "keyboard-click") : saved);
+  return validateSidebarFeatures(Array.isArray(saved) ? saved.filter(id => id !== "keyboard-click" && id !== "dock-scenes") : saved);
 }
 export function validateSettings(input, previous = defaultSettings) {
   if (!input || typeof input !== "object" || Array.isArray(input))
@@ -173,7 +175,7 @@ export function validateSettings(input, previous = defaultSettings) {
   const s = { ...previous };
   for (const [k, v] of Object.entries(input)) {
     if (k === "sidebarFeatures") {
-      s[k] = validateSidebarFeatures(v);
+      s[k] = validateSidebarFeatures(Array.isArray(v) ? v.filter(id => id !== "dock-scenes") : v);
     } else if (k === "ambientLighting") {
       s[k] = validateAmbientLighting(v,previous.ambientLighting);
     } else if (k === "outputColorProfile") {

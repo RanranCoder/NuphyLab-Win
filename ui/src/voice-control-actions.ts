@@ -26,9 +26,10 @@ for (const [id,zh,en] of [
   ['library.lighting','灯光作品','Lighting works'],['library.music','演奏作品','Music works'],
 ] as const) add({id:'open:'+id, names:[zh,en],kind:'open',page:id.split('.')[0] as VoicePage});
 
-for (const id of ['selection-question','typing-sounds','music','keyboard-pocket','drag-convert','voice-input','dock-scenes','color-picker','screen-replay','screen-awareness','smart-clipboard','desktop-shelf','key-buddy'] as const) {
+// dock-scenes is macOS-only and is not offered on Windows (see FeatureCenter).
+for (const id of ['selection-question','typing-sounds','music','keyboard-pocket','drag-convert','voice-input','color-picker','screen-replay','screen-awareness','smart-clipboard','desktop-shelf','key-buddy'] as const) {
   const feature = features.find(f=>f.id===id)!;
-  toggle(id,id==='dock-scenes'?['Dock 场景快捷键','Dock scene shortcuts']:[feature.zh,feature.en],id,id);
+  toggle(id,[feature.zh,feature.en],id,id);
 }
 toggle('agent',['AI 助手（当前任务来源）','AI Assistant (selected task source)'],'codex');
 toggle('game',['灯光游戏（开始或结束当前游戏）','Lighting Games (start or end the current game)'],'game');

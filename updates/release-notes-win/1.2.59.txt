@@ -1,0 +1,30 @@
+NUPHY-RELEASE-NOTES 1
+version:1.2.59
+[zh-CN]
+Windows 版本号与 Mac 版对齐（原 1.0.12）。本次全量同步 Mac v1.2.48–v1.2.59 的新功能：
+新增语音输入：说话后自动转写并整理语句，填入当前输入框；支持 OpenAI / DeepSeek / 阿里云 / SiliconFlow 服务与个人词库，可设快捷键或鼠标侧键触发。
+新增语音控制：说出指令即可切换侧栏功能、打开页面、调节亮度音量（使用语音输入配置的识别服务）。
+新增取色器：快捷键唤起屏幕放大镜取色，HEX 色号自动复制。
+新增「刚刚怎么了」：录制最近 15 秒屏幕画面，保存为 MP4 回看（存于 视频\NuPhy Lab\Replays）。
+新增我的指令：为智能框选保存自定义指令，框选文字后一键执行。
+新增 AI 屏幕感知与智能剪贴板：对整屏、窗口或框选区域提问；剪贴板历史自动记录、可搜索可固定。
+新增桌面临时暂存台：把文件拖到屏幕边缘热区收纳，支持自动收集与批量处理。
+新增键盘搭子：桌面小猫跟着你的敲击与鼠标动作操作它的 KICK75，五只内置猫可选，也可用支持图片的模型从照片生成外观。
+键盘口袋支持磁盘占用统计、ZIP 复用与过期传输自动清理。
+AI 状态灯新增侧灯跟随模式；新增圣诞灯效与「Bad Apple」预设，退役三个旧预设；支持 Air75 V3 固件 2.0.0.7。
+界面语言可跟随系统；默认侧栏为 灯光创作、键盘搭子、AI 助手、作品库，升级保留已保存侧栏。
+说明：Dock 场景为 macOS 专属，不随 Windows 版提供；语音相关功能使用云端识别服务，请先在语音输入页配置；「刚刚怎么了」保存时需数秒编码。
+[en]
+The Windows version number now aligns with the Mac release (previously 1.0.12). This update brings the full v1.2.48–v1.2.59 feature sync:
+Voice Input: speak and have your words transcribed, refined and inserted into the current text field. Works with OpenAI / DeepSeek / Alibaba / SiliconFlow services and a personal dictionary; trigger by shortcut or mouse side button.
+Voice Control: switch sidebar tools, open pages and adjust brightness or volume by voice (uses the service configured in Voice Input).
+Color Picker: summon an on-screen loupe with a shortcut and copy the HEX color instantly.
+Instant Replay: capture the last 15 seconds of your screen and save it as an MP4 (in Videos\NuPhy Lab\Replays).
+My Commands: save custom commands and run them on any text selection from Smart Selection.
+Screen Awareness & Smart Clipboard: ask about the whole display, a window or a selected region; clipboard history is recorded, searchable and pinnable.
+Desktop Shelf: drop files onto a screen-edge strip to stash them, with automatic collection and batch actions.
+Key Buddy: a desktop cat plays its KICK75 along with your typing and mouse. Pick one of five built-in cats or generate an appearance from your cat's photo with a vision-capable model.
+Keyboard Pocket adds disk usage stats, ZIP reuse and automatic cleanup of expired transfers.
+Side lighting can now follow AI status; new Christmas presets and a "Bad Apple" animation replace three retired presets; Air75 V3 firmware 2.0.0.7 is supported.
+The interface language can follow the system; the default sidebar is Lighting Studio, Key Buddy, AI Assistant and Library, and upgrades keep your saved sidebar.
+Note: Dock Scenes is macOS-only and not offered on Windows. Voice features use cloud speech services — configure them on the Voice Input page first. Saving an Instant Replay takes a few seconds to encode.

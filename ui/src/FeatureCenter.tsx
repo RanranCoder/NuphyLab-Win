@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Lightbulb,Folder,SquareTerminal,Gamepad2,AudioLines,Music2,ScanLine,Files,Archive,Mic,PanelsTopLeft,Pipette,History,ScanEye,ClipboardList,Layers,Cat,Plus,Minus,ArrowUpRight,Search} from 'lucide-react';
+import {Lightbulb,Folder,SquareTerminal,Gamepad2,AudioLines,Music2,ScanLine,Files,Archive,Mic,Pipette,History,ScanEye,ClipboardList,Layers,Cat,Plus,Minus,ArrowUpRight,Search} from 'lucide-react';
 import {useLanguage} from './i18n';
 import type {FeatureId} from '../../shared/sidebar-features.mjs';
 import './feature-center.css';
@@ -14,7 +14,6 @@ export const features = [
   {id:'selection-question',zh:'智能框选',en:'Smart Selection',icon:ScanLine,description:['框选内容，快速翻译、总结、解释或起草回复。','Select anything to translate, summarize, explain or draft a reply.']},
   {id:'drag-convert',zh:'拖拽转换',en:'Drag Convert',icon:Files,description:['拖动文件，完成格式转换、压缩与解压。','Convert, compress and extract files with a drag.']},
   {id:'voice-input',zh:'语音输入',en:'Voice Input',icon:Mic,description:['说话后自动整理语句，填入当前输入框。','Speak, refine your wording and insert it into the current text field.']},
-  {id:'dock-scenes',zh:'Dock 场景',en:'Dock Scenes',icon:PanelsTopLeft,description:['按场景整理 Mac 的 Dock，用快捷键切换固定应用。','Organize pinned Mac apps into scenes and switch your Dock with a shortcut.']},
   {id:'screen-awareness',zh:'AI 屏幕感知',en:'Screen Awareness',icon:ScanEye,description:['读取整个屏幕或框选区域，用文字或语音提问并追问。','Ask about the full display or a selected area by text or voice, then follow up.']},
   {id:'key-buddy',zh:'键盘搭子',en:'Key Buddy',icon:Cat,description:['打字、移动或点击鼠标时，桌面小猫会跟着操作它的 KICK75。','A desktop cat types on its KICK75 and follows your mouse.']},
   {id:'desktop-shelf',zh:'桌面临时暂存台',en:'Desktop Shelf',icon:Layers,description:['收集文件、图片、链接与文字，再一起拖出或处理。','Collect files, images, links and text, then drag or process them together.']},

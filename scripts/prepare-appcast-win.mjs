@@ -105,7 +105,7 @@ function itemBlock({ version, url, length, signature, sha256, minimumSystemVersi
   return `    <item>
         <title>${escapeXml(version)}</title>
         <pubDate>${published}</pubDate>
-        <link>https://github.com/bohu8264/NuphyLab-Win</link>
+        <link>https://github.com/RanranCoder/NuphyLab-Win</link>
         <sparkle:version>${escapeXml(version)}</sparkle:version>
         <sparkle:shortVersionString>${escapeXml(version)}</sparkle:shortVersionString>
         <sparkle:minimumSystemVersion>${escapeXml(minimumSystemVersion)}</sparkle:minimumSystemVersion>
@@ -138,7 +138,7 @@ async function main() {
   }
   const feedPath = path.resolve(root, options.feed ?? path.join("updates", "appcast-win.xml"));
   const url = options.url
-    ?? `https://github.com/bohu8264/NuphyLab-Win/releases/download/v${version}/${path.basename(artifactPath)}`;
+    ?? `https://github.com/RanranCoder/NuphyLab-Win/releases/download/v${version}/${path.basename(artifactPath)}`;
 
   const bytes = await readFile(artifactPath);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -155,7 +155,7 @@ async function main() {
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>NuPhy Lab (Windows)</title>
-        <link>https://github.com/bohu8264/NuphyLab-Win</link>
+        <link>https://github.com/RanranCoder/NuphyLab-Win</link>
         <description>Windows update feed for the NuPhyLab in-app updater.</description>
 `;
   const tail = `    </channel>

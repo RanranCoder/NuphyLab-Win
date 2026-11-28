@@ -143,6 +143,9 @@ pub fn spawn(
         )
         .env("AIR_STUDIO_UI", root.join("ui").join("dist"))
         .env("AIR_STUDIO_DATA", data_dir)
+        // Host UI language for the "follow system" setting (Mac:
+        // AIR_STUDIO_SYSTEM_LANGUAGE = AppHost.systemInterfaceLanguage).
+        .env("AIR_STUDIO_SYSTEM_LANGUAGE", crate::win::system_language())
         .env("AIR_STUDIO_STDIN_EXIT", "1")
         // parent-lifetime: a hard host kill (no SIGTERM, no stdin EOF) still
         // releases the USB handle, held shortcuts and the RGB session.

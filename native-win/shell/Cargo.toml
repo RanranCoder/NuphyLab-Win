@@ -3,7 +3,7 @@ name = "shell"
 # Kept in lockstep with the root package.json version (the Windows appcast and
 # the installer AppVersion come from there); env!("CARGO_PKG_VERSION") is the
 # shell's own build version reported to the in-app updater.
-version = "1.0.12"
+version = "1.2.59"
 edition = "2021"
 build = "build.rs"
 
@@ -69,6 +69,7 @@ windows = { version = "0.62", features = [
 # MessageBoxW and screen metrics on the GNU toolchain.
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_Security",
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",

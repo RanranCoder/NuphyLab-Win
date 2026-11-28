@@ -30,7 +30,7 @@ use feed::UpdateItem;
 /// Production feed: the latest published release asset on GitHub. Override
 /// with AIR_STUDIO_UPDATE_FEED (http(s) or file:/// for local testing); the
 /// values "off"/"none"/"disabled" turn the updater off entirely.
-pub const DEFAULT_FEED_URL: &str = "https://github.com/bohu8264/NuphyLab-Win/releases/latest/download/appcast-win.xml";
+pub const DEFAULT_FEED_URL: &str = "https://github.com/RanranCoder/NuphyLab-Win/releases/latest/download/appcast-win.xml";
 /// First automatic check after launch (single silent pass; manual checks
 /// always stay available). AIR_STUDIO_NO_UPDATE_CHECK=1 disables it.
 pub const AUTO_CHECK_DELAY: Duration = Duration::from_secs(600);

@@ -81,12 +81,10 @@ import {KeyBuddySettings} from './KeyBuddySettings';
 import {DesktopToolsSettings} from './DesktopToolsSettings';
 import {ScreenReplay} from './ScreenReplay';
 import {ColorPicker} from './ColorPicker';
-import {DockScenes} from './DockScenes';
 import {VoiceControl} from './VoiceControl';
-import type {VoicePage} from './voice-control-actions';
 import {KeyboardPocketLab} from './KeyboardPocketLab';
 
-type Page = "key-buddy" | "desktop-shelf" | "screen-awareness" | "smart-clipboard" | "screen-replay" | "color-picker" | "dock-scenes" | "voice-input" | "features" | "keyboard-pocket" | "drag-convert" | "music" | "typing-sounds" | "selection-question" | "studio" | "library" | "codex" | "device" | "settings" | "game" | "audio" | "offline";
+type Page = "key-buddy" | "desktop-shelf" | "screen-awareness" | "smart-clipboard" | "screen-replay" | "color-picker" | "voice-input" | "features" | "keyboard-pocket" | "drag-convert" | "music" | "typing-sounds" | "selection-question" | "studio" | "library" | "codex" | "device" | "settings" | "game" | "audio" | "offline";
 const cloneScene = (scene: Scene): Scene => JSON.parse(JSON.stringify(scene));
 const modeForScene = (scene: Scene): StudioMode =>
   scene.trigger ? "trigger" : scene.animation.effect === "static" ? "paint" : "animation";
@@ -106,7 +104,7 @@ export default function App() {
     const navigate=(event:Event)=>{
       const target=(event as CustomEvent<string>).detail;
       if(target === "ai" || target === "lighting" || target === "permissions" || target === "updates" || target === "about" || target === "general") {setSettingsTab(target);setPage("settings");}
-      else if(target === "key-buddy" || target === "desktop-shelf" || target === "screen-awareness" || target === "smart-clipboard" || target === "screen-replay" || target === "color-picker" || target === "dock-scenes" || target === "voice-input" || target === "drag-convert" || target === "keyboard-pocket"){setPage(target);}
+      else if(target === "key-buddy" || target === "desktop-shelf" || target === "screen-awareness" || target === "smart-clipboard" || target === "screen-replay" || target === "color-picker" || target === "voice-input" || target === "drag-convert" || target === "keyboard-pocket"){setPage(target);}
       else if(target === "device" || target === "library")setPage(target);
     };
     window.addEventListener("nuphylab:navigate",navigate);
@@ -207,7 +205,7 @@ export default function App() {
     if(id==='studio'&&tab)setStudioMode(tab as StudioMode);
     if(id==='library')setLibraryFilter((tab as LibraryFilter)||'all');
     if(id==='music'&&page!=='music')setMusicEntry(null);
-    setPage(id as VoicePage);
+    setPage(id as Page);
   }
   const editMusic=async(entry:MusicEntry)=>{const epoch=++navigationEpoch.current;try{await prepareMusicLibraryAction();if(epoch!==navigationEpoch.current)return;if(await ensureFeature('music')&&epoch===navigationEpoch.current){setMusicEntry(entry);setPage('music');}}catch(error){notify(language==='en'?'Save your current music project before opening another work.':'请先完成当前演奏的保存，再打开其他作品。');}};
   const loadFromLibrary=async(scene:Scene,create=false)=>{
@@ -414,7 +412,7 @@ export default function App() {
   };
   const creative = ["studio", "audio", "offline"].includes(page);
   useEffect(()=>{window.scrollTo(0,0);},[page]);
-  const pageTitle = page === 'key-buddy' ? (language==='en'?'Key Buddy':'键盘搭子') : page === 'desktop-shelf' ? (language==='en'?'Desktop Shelf':'桌面临时暂存台') : page === 'screen-awareness' ? (language==='en'?'Screen Awareness':'AI 屏幕感知') : page === 'smart-clipboard' ? (language==='en'?'Smart Clipboard':'智能剪贴板') : page === 'screen-replay' ? (language==='en'?'Instant Replay':'刚刚怎么了') : page === 'color-picker' ? (language==='en'?'Color Picker':'取色器') : page === 'dock-scenes' ? (language==='en'?'Dock Scenes':'Dock 场景') : page === 'voice-input' ? (language==='en'?'Voice Input':'语音输入') : page === 'features' ? (language==='en'?'Feature Center':'功能中心') : page === 'keyboard-pocket' ? '键盘口袋' : page === 'drag-convert' ? (language === 'en' ? 'Drag Convert' : '拖拽转换') : page === "music" ? "演奏模式" : page === "typing-sounds" ? "模拟声浪" : page === "selection-question" ? "智能框选" : creative ? "灯光创作" : page === "library" ? "作品库" : page === "codex" ? "AI 助手" : page === "game" ? "灯光游戏" : page === "settings" ? "设置" : "设备";
+  const pageTitle = page === 'key-buddy' ? (language==='en'?'Key Buddy':'键盘搭子') : page === 'desktop-shelf' ? (language==='en'?'Desktop Shelf':'桌面临时暂存台') : page === 'screen-awareness' ? (language==='en'?'Screen Awareness':'AI 屏幕感知') : page === 'smart-clipboard' ? (language==='en'?'Smart Clipboard':'智能剪贴板') : page === 'screen-replay' ? (language==='en'?'Instant Replay':'刚刚怎么了') : page === 'color-picker' ? (language==='en'?'Color Picker':'取色器') : page === 'voice-input' ? (language==='en'?'Voice Input':'语音输入') : page === 'features' ? (language==='en'?'Feature Center':'功能中心') : page === 'keyboard-pocket' ? '键盘口袋' : page === 'drag-convert' ? (language === 'en' ? 'Drag Convert' : '拖拽转换') : page === "music" ? "演奏模式" : page === "typing-sounds" ? "模拟声浪" : page === "selection-question" ? "智能框选" : creative ? "灯光创作" : page === "library" ? "作品库" : page === "codex" ? "AI 助手" : page === "game" ? "灯光游戏" : page === "settings" ? "设置" : "设备";
   return (
     <KeyboardModuleContext.Provider value={state?.settings.airTopRightModule === "keycap" ? "keycap" : "rotary"}>
     <div className="app-shell lab-v5" data-page={page} data-native={Boolean((window as Window & {webkit?:unknown}).webkit)}>
@@ -422,7 +420,7 @@ export default function App() {
         <div className="window-lights" aria-hidden="true"><i/><i/><i/></div>
         <div className="brand"><img className="brand-symbol" src="/nuphy-studio.png" alt="" width={32} height={32}/><span>NuPhy Lab</span></div>
         <nav className="feature-sidebar-nav" aria-label={tr("主导航")}>
-          {addedFeatures.map(id=>{const feature=features.find(item=>item.id===id)!;const Icon=feature.icon;const active=id==='studio'?creative:page===id;const label=language==='en'?feature.en:feature.zh;return <button key={id} aria-label={label} title={label} className={active?'active':''} aria-current={active?'page':undefined} onClick={()=>{if(id==='music')setMusicEntry(null);if(id==='library')setLibraryFilter('all');setPage(id);}}><Icon size={18} strokeWidth={1.5}/><span>{label}</span></button>;})}
+          {addedFeatures.map(id=>{const feature=features.find(item=>item.id===id)!;const Icon=feature.icon;const active=id==='studio'?creative:page===id;const label=language==='en'?feature.en:feature.zh;return <button key={id} aria-label={label} title={label} className={active?'active':''} aria-current={active?'page':undefined} onClick={()=>{if(id==='music')setMusicEntry(null);if(id==='library')setLibraryFilter('all');setPage(id as string as Page);}}><Icon size={18} strokeWidth={1.5}/><span>{label}</span></button>;})}
         </nav>
         <div className="sidebar-bottom">
           <nav aria-label={language==='en'?'Feature Center':'功能中心'}><button title={language==='en'?'Feature Center':'功能中心'} aria-label={language==='en'?'Feature Center':'功能中心'} className={'feature-center-link '+(page==='features'?'active':'')} aria-current={page==='features'?'page':undefined} onClick={()=>setPage('features')}><LayoutGrid size={18} strokeWidth={1.5}/><span>{language==='en'?'Feature Center':'功能中心'}</span></button></nav>
@@ -509,7 +507,6 @@ export default function App() {
           {page === "typing-sounds" && <TypingSounds/>}
           {page === 'drag-convert' && <DragConvertLab/>}
           {page === "selection-question" && <SmartSelectionPage/>}
-          {page === "dock-scenes" && <DockScenes/>}
           {(page === "screen-awareness" || page === "smart-clipboard") && <AssistSettings key={page} feature={page} onPermissions={()=>{setSettingsTab("permissions");setPage("settings");}} onModels={()=>{setSettingsTab("ai");setPage("settings");}}/>}
           {page === "key-buddy" && <KeyBuddySettings onModels={()=>{setSettingsTab("ai");setPage("settings");}}/>}
           {page === "desktop-shelf" && <DesktopToolsSettings/>}

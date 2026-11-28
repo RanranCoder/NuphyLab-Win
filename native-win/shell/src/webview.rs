@@ -46,7 +46,7 @@ const BRIDGE_SHIM: &str = r#"
       window.ipc.postMessage(JSON.stringify({ bridge: name, id, value }));
     })
   });
-  const handlers = { audioControl: make('audioControl'), codexKeys: make('codexKeys'), typingSounds: make('typingSounds'), keyboardPocket: make('keyboardPocket'), dragConvert: make('dragConvert'), selectionLab: make('selectionLab'), appUpdate: make('appUpdate'), dockScenes: make('dockScenes'), voiceInput: make('voiceInput'), voiceControl: make('voiceControl'), colorPicker: make('colorPicker'), keyBuddy: make('keyBuddy'), desktopTools: make('desktopTools'), assistTools: make('assistTools'), screenReplay: make('screenReplay'), mySelectionCommands: make('mySelectionCommands') };
+  const handlers = { audioControl: make('audioControl'), codexKeys: make('codexKeys'), typingSounds: make('typingSounds'), keyboardPocket: make('keyboardPocket'), dragConvert: make('dragConvert'), selectionLab: make('selectionLab'), appUpdate: make('appUpdate'), voiceInput: make('voiceInput'), voiceControl: make('voiceControl'), colorPicker: make('colorPicker'), keyBuddy: make('keyBuddy'), desktopTools: make('desktopTools'), assistTools: make('assistTools'), screenReplay: make('screenReplay'), mySelectionCommands: make('mySelectionCommands') };
   window.webkit = { messageHandlers: handlers };
 })();
 "#;
@@ -170,11 +170,10 @@ fn reply_error(slot: &Rc<RefCell<Option<WebView>>>, id: i64, message: &str) {
     }
 }
 
-/// Bridges registered by name only for now: the 1.2.59 UI panels probe them,
-/// but their native implementations land with S7–S8. Rejecting the promise
-/// (instead of leaving it pending or absent) keeps every panel on its error
-/// path, which the UI already renders.
-const PENDING_BRIDGES: [&str; 1] = ["dockScenes"];
+/// Every 1.2.59 panel bridge now has its native implementation (or, for
+/// dock-scenes, the feature is macOS-only and its UI entry points are removed),
+/// so no placeholder rejections remain.
+const PENDING_BRIDGES: [&str; 0] = [];
 
 /// Builds the `__airReply` script for the typingSounds bridge: a resolved
 /// Promise carrying the TypingStatus object, or a rejected Promise carrying the
