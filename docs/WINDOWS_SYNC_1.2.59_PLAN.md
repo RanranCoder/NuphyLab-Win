@@ -170,7 +170,7 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 | S5 | 侧灯状态模式（HIDBridge journal） | 已完成 | 5bbc86b | B3 画面跟随废弃，切 sideOnly 所有权模型 |
 | S6 | 语音输入 Win 原生 | 已完成 | 第 1–3 批（第 3 批 abb67b7） | 第 3 批：LL 键鼠钩子/快捷键录制/冲突检查/分块转写/state 推送（file 转写，realtime 降级） |
 | S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 已完成 | 2033c65（我的指令）/ a8b36d5（剪贴板）/ 见屏幕感知提交 | 3/3 屏幕感知：DXGI 捕获+原生问答浮窗+流式提问 |
-| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 进行中 | 见 S7b-1 提交 | 1/3 取色器已完成；回放已确认 MF 编码 |
+| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 进行中 | b9643c3（取色器）/ 见语音控制记录 | 1/3 完成；语音控制 server interpret 已做、壳接线待做 |
 | S8 | Pocket 磁盘管理 + 暂存台 + KeyBuddy | 未开始 | | Win 重设计 |
 | S9 | 语言/默认侧栏/收尾发布 | 未开始 | | 版本号已确认 1.2.59 |
 
@@ -279,6 +279,18 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
   - main.rs/webview.rs：4 个 ColorPicker* UserEvent、PickerHook 启停（terminate 链）、loupe/notice 窗体事件路由（CursorMoved 采样/LBUTTONDOWN 确认/Esc 取消/重绘）、colorPicker 桥摘出 PENDING_BRIDGES（余 5）；`nuphylab:color-picker` CustomEvent 推送（VoiceStateChanged emit 模式）
 - 测试：cargo +11（快捷键往返/Mac 文件布局/label/key_name 表/存储往返+损坏守卫/快照契约/hex 格式/钩子键盘组合与防重/鼠标侧键/录制会话与 Esc）＝shell 175；npm 1061 持平全绿；build 后壳 QA 冒烟 exit 0（放大镜+通知窗启动创建正常）
 - 偏离计划/降级：①放大镜=自绘色键覆盖窗（无系统 NSColorSampler；点击确认，Esc 取消）②拾色不需要录屏权限（needsAccess 恒 false）③通知条在屏幕顶部中央（无刘海 silhouette 形状）④membership 每次读 sidebar-features.json（不缓存，跟随功能中心增删）
+
+### S7b 执行记录（2026-11-28，2/3 语音控制·第一步：server interpret）
+- 完成内容：server 层指令理解通道——selection-ai.mjs 加 `VOICE_CONTROL_INSTRUCTIONS`（export，LabVoiceControl.instructions 逐字拷贝）+ `interpretCommand(text, catalog, page, language)`（校验 4KiB 指令/32KiB 目录/64B 页面 → system=instructions+catalog、user={command,currentPage,interfaceLanguage} JSON → 非流式 buildRequestBody → parseResponse 返回 plan 原文）；main.mjs /api/selection 挂 `op:"voiceControl"` 分发；tests/voice-control-interpret.test.mjs 3 项（假 provider 往返+prompt 结构断言/边界校验+空回答/文案逐条）
+- **第二步（壳接线，待做，下会话从这里继续）**——已研究透的设计：
+  - 壳 voicecontrol.rs（新 mod）：Op{Ipc/HotkeyPressed/CancelRecording/Recorded/RecordTimeout/TranscribeDone{session,ok,text}}；ControlState{enabled/shortcut/english/recording:(session,reply_id)/pending_press:(id,Instant 2s TTL)/capture:Option<CaptureSession>}；存储 voice-control.json {enabled, shortcut?}（Mac VoiceShortcutValue 布局）；worker recv_timeout(250ms) 轮询：非 manual 静音 1.6s（level<0.01）自动停、上限 12s，manual 60s 死线
+  - 转写降级：复用 S6 pub 通道——voiceinput::capture::record(handle,uid,log)（阻塞至 handle.stop）→ capture::wav_bytes → api::transcribe_samples(samples,settings,key)；凭据=voice-input/settings.json + settings::read_key("asr",&settings)（CredRead）；未配置→「语音控制复用语音输入的识别服务：请先在语音输入中选择服务并保存 API Key。」
+  - 两段式快捷键：钩子 Press→capturing? handle.stop=true : pending_press=id+推送 UserEvent::VoiceControlShortcut{id}→UI listen{shortcutID}→校验 pending_press；钩子=voicecontrol/hotkeys.rs（colorpicker/hotkeys.rs 同构，已写好被删——重写即可，参考 colorpicker/hotkeys.rs）
+  - interpret op：壳转发 /api/selection {op:"voiceControl",text,catalog,page,language}（ureq 90s）
+  - setInputShortcut：parse_named_shortcut（"Q"→VK、"Control+Shift+Q"→组合；裸 Left/Right Control 拒绝——Win 无 modifier-tap）→ patch voice-input/settings.json shortcut* 字段（Value 级不丢字段）→ sync voice.hook_runtime（main.rs 传 Arc<Mutex<VoiceHookRuntime>>）→ 返回 label
+  - UI 契约（VoiceControl.tsx 已拷）：status→{enabled,shortcutLabel,shortcutIssue:"",phase,transcript:""}；phase∈authorizing/recording/finishing（stop 请求后转写中）；recordShortcut 延迟 BridgeReply+15s 看门狗（colorpicker 模式）；推送 nuphylab:voice-control-shortcut CustomEvent
+  - 接线：main.rs mod+UserEvent+hook 启停（terminate 链）+webview.rs voiceControl 摘 PENDING_BRIDGES（余 4）
+- 测试：voice-control-interpret 3/3 过；npm 全量未跑（提交前补）
 
 ```
 ### S1 执行记录（日期）

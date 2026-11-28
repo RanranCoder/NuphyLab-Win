@@ -2368,6 +2368,13 @@ const server = http.createServer(async (req, res) => {
           const result = await myCommands.handle(value?.operation, value, { language });
           return json(res, 200, { ok: true, result });
         }
+        if (value?.op === "voiceControl") {
+          // 语音控制 bridge: the model turns the spoken command into a plan
+          // JSON over the action catalog (LabVoiceControl.interpret parity).
+          const language = value?.language === "en" ? "en" : "zh-CN";
+          const plan = await selectionAI.interpretCommand(value?.text, value?.catalog, value?.page, language);
+          return json(res, 200, { ok: true, result: { plan } });
+        }
         const result = await selectionAI.handle(value?.op, value);
         return json(res, 200, { ok: true, result });
       }
