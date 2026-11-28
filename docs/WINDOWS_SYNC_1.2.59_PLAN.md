@@ -167,7 +167,7 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 | S2 | server 层（cohort/侧灯租约/语言/侧栏清理） | 已完成 | 见 S2 提交 | 侧灯模型测试移交 S5 |
 | S3 | UI 层 22 新 + 接线 | 已完成 | c179e8b | 桥 shim 占位拒绝；settings-about-updates.test 已恢复 |
 | S4 | 固件 2.0.0.7（HIDBridge） | 已完成 | 129e2b7 | F4 键位租约不移植（macOS 专属） |
-| S5 | 侧灯状态模式（HIDBridge journal） | 未开始 | | 需先切换侧灯所有权模型（含 S2 移交测试） |
+| S5 | 侧灯状态模式（HIDBridge journal） | 已完成 | 5bbc86b | B3 画面跟随废弃，切 sideOnly 所有权模型 |
 | S6 | 语音输入 Win 原生 | 未开始 | | |
 | S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 未开始 | | |
 | S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 未开始 | | 回放已确认 MF 编码 |
@@ -198,6 +198,19 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 - 静态比对结论：Mac 1.2.59 HIDBridge.swift 747 行改动中，S4 范围 = S4 enum 8 处 + writeStateVerified 前置校验；其余（LightingBackup.sideOnly schema 2、ensureBackup/setSide/restoreSide/restore 的 expectedProfile 重构、ensureBackup retained 分支校验、restore 内 requireRestorableMainColor）归 S5；F4 功能键租约与 isKnownAirFunctionKeyUpgrade 升级恢复（verifyFunctionKeyTransaction/writeFunctionKey 重排、preview checks 放宽、audit firmwareUpgrade 字段）为 macOS 键位映射专属，Win ops 层以 UNSUPPORTED 拒绝（既有），不移植
 - 验证：cargo test 10/10 过（含新 self-test 场景）；npm test 侧 tests/firmware、firmware-onboarding、official-driver-url 已随 S3 全量通过
 - 偏离计划：①F4 键位租约/升级恢复整块不移植（Windows 无 macOS 键位映射，selftest 未移植 testAirLinkKeyRecovery 18 场景）②Win 无 HIDBridge armConnectionWake（连接唤醒准备在 server 层），selftest 的 wake 场景用普通 arm 覆盖同一 ensure_backup 守卫③retainedWake/retainedRestore 两个 journal 场景随 S5 的 ensure_backup/restore 重构落地④side 场景语义差异：Win S4 对不确定主色的侧灯接管 fail-closed 拒绝（Mac 1.2.59 side-only lease 允许），S5 引入 sideOnly lease 后对齐⑤expectedProfile 参数族（JSONServer 层 armConnectionWake/acquireBoardSleepLease/side/restore）随 S5 落地
+
+### S5 执行记录（2026-11-28）
+- 提交：5bbc86b S5
+- 完成内容：侧灯所有权模型切换到 Mac 1.2.59 sideOnly lease——
+  - journal.rs：LightingBackup.sideOnly 字段 + schema 2（side-only 租约无 customColors；legacy schema-1 读者拒收 schema 2）
+  - protocol.rs：新增 owned_state_matches（22 字节键盘自有段 17..22 与 alias byte 5 按 observed 保留；restore/arm 写验证从全字节 states_match 换为 owned 比较，补齐 Win 1.2.47 移植缺口）
+  - device.rs：ensure_backup(side_only, expected_profile) 重构（retained 分支主租约 require_restorable_main_color(original:true)；sideOnly 跳过主色守卫）；write_side_state_verified/side_state_matches/finish_side_lease/require_expected_lighting_profile/merged_expected_lighting_profile/require_owned_lighting_profile；request() 对 D6/D8 前置 expectedProfile fence；read_state 内部 fence；select_recovery_profile 追踪 profile_recovery_pending（changedProfile 语义）；status/connect 暴露 sideRecoveryPending/lightingRecoveryPending；set_side 走 sideOnly 租约（失败仅回滚侧灯区，主租约保留）；restore_side(expected_profile)（verify/写侧灯段/requireOwned/finish 租约）；restore(expected_profile) 重构（merged fence、断连 DEVICE_NOT_FOUND 保留 journal、sideOnly 分支走 restoreSide、全量恢复前 require_restorable_main_color(original:true)、删 journal 前 refresh+requireExpected+requireOwned、返回值补 lightingProfile）；rollback_error/disconnect/shutdown 按 journal profile 回滚并上报 retainedURL；删除 sync_side（B3 画面跟随废弃）
+  - ops.rs：side/restore 解析 expectedProfile（INVALID_SIDE/INVALID_RESTORE）；删除 sideSync op
+  - server/main.mjs：删除 syncSideFrame/frameSideTarget/sideSync 状态与 output() 两处调用；muteGameSide 撤销 win32 no-op（恢复 Mac mute 黑色语义）
+  - selftest.rs：test_side_sync 重写为 test_side_lease（6 结局 off/disconnect/shutdown/reconnect/rollback/promote 的侧灯独立租约 + 双 profile 独立休眠租约 + expectedProfile fence 拒绝零写入；Board 按 profile 分离 state）；test_air_link_color_guard 的 side 场景从 fail-closed 改为 sideOnly 成功（Mac 语义对齐）
+- 测试：恢复 agent-side-service.test.mjs（37/37）、connection-wake-service 4 处 win32 skip、codex-whole 1 处；改写 B3 契约测试为 1.2.59 所有权语义（side-sync 4 项、main-recovery 3 项 arm→mute→paint 时序、lighting-power 睡眠 mute、arcade 2 项、trigger 2 项、lighting-ownership 按模式区分 mute/保留）；connection-wake fixture 种子 LEGACY codexCommandIds 跳过 helper 注入（Win server tick 与注入竞争会取消 wake，值保持一致）
+- 验证：cargo test 10/10；npm test 1053 项（1033 过 / 0 失败 / 20 跳过）/ cargo check 过
+- 偏离计划：①board-sleep-lease（F3/F5）与 armConnectionWake 的 Rust 原生实现不落地：Win capabilities 不暴露 connectionWake/boardSleepLease，server 层 hardware.arm/restore 的调用经 capability 门控降级（真机项记入阶段 B RELEASE_QA）；fake 层已完整模拟链路，connection-wake-service 全量走 fake 壳②restore(expectedProfile) 对断连设备抛 DEVICE_NOT_FOUND 并保留 journal（Mac 1.2.59 fence 语义），替代 Win 1.2.47 的静默重连恢复；currentProfile 显式恢复路径不变③restore 写验证由 states_match 切换为 owned_state_matches（ownedStateMatches 在 Mac 1.2.47 已存在，属 S5 重构传递性依赖）④muteGameSide 的 win32 分支删除后，agent 主画布/游戏/触发/音频/睡眠共用电量黑 mute，编辑器 static/animation（editorId）保留侧灯原状——对应 Mac agentLightingPauseReason 的 editing 语义
 
 ```
 ### S1 执行记录（日期）
