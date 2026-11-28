@@ -63,10 +63,6 @@ pub struct Chord {
 }
 
 impl Chord {
-    pub fn empty(&self) -> bool {
-        self.key_vk.is_none() && self.mouse_button.is_none()
-    }
-
     pub fn matches(&self, vk: u16, modifiers: u64) -> bool {
         self.key_vk == Some(vk) && modifiers == self.key_modifiers
     }

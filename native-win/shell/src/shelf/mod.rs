@@ -93,7 +93,6 @@ pub struct ShelfRuntime {
     pub handle: ShelfHandle,
     pub core: SharedCore,
     pub hook_runtime: SharedHook,
-    pub trigger_thread: Arc<AtomicU32>,
 }
 
 pub fn spawn(data_dir: &Path, log: Arc<WorkerLog>, proxy: EventLoopProxy<UserEvent>, conflicts: Arc<ConflictContext>) -> ShelfRuntime {
@@ -143,7 +142,7 @@ pub fn spawn(data_dir: &Path, log: Arc<WorkerLog>, proxy: EventLoopProxy<UserEve
         })
         .expect("shelf maintain thread");
     trigger::spawn_strip(sender.clone(), trigger_thread.clone());
-    ShelfRuntime { handle: ShelfHandle { sender }, core, hook_runtime, trigger_thread }
+    ShelfRuntime { handle: ShelfHandle { sender }, core, hook_runtime }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -618,6 +617,20 @@ fn panel_command(core: &mut ShelfCore, hook_runtime: &SharedHook, data_dir: &Pat
         let _ = proxy.send_event(UserEvent::ShelfPanel { show: false });
         return;
     }
+    // Batch/AI own the whole core: they re-resolve the store themselves, so
+    // they run before the shared store borrow below.
+    if command == "batch" {
+        run_batch(core, ids, proxy);
+        let _ = proxy.send_event(UserEvent::ShelfPanelRefresh);
+        push_settings_changed(proxy);
+        return;
+    }
+    if command == "ai" {
+        run_ai(core, ids, proxy, sender);
+        let _ = proxy.send_event(UserEvent::ShelfPanelRefresh);
+        push_settings_changed(proxy);
+        return;
+    }
     if core.store.is_none() {
         load_store(core);
     }
@@ -660,18 +673,6 @@ fn panel_command(core: &mut ShelfCore, hook_runtime: &SharedHook, data_dir: &Pat
         }
         "save" => {
             core.notice = save_out(store, ids);
-        }
-        "batch" => {
-            drop(store);
-            run_batch(core, ids, proxy);
-            push_settings_changed(proxy);
-            return;
-        }
-        "ai" => {
-            drop(store);
-            run_ai(core, ids, proxy, sender);
-            push_settings_changed(proxy);
-            return;
         }
         "remove" => {
             if let Err(message) = store.remove(ids) {
@@ -948,6 +949,11 @@ fn push_ai_text(text: &mut String, title: &str, content: &str) {
 
 /// One blocking /api/selection stream round trip that collects the full
 /// answer text (selection spawn_stream pattern, without panel forwarding).
+/// Shared with the Key Buddy vision generation.
+pub fn stream_collect_pub(base: &str, token: &str, body: &Value) -> Result<String, String> {
+    stream_collect(base, token, body)
+}
+
 fn stream_collect(base: &str, token: &str, body: &Value) -> Result<String, String> {
     use std::io::BufRead;
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).build();

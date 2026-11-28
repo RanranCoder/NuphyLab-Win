@@ -1,0 +1,554 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+html,body{margin:0;padding:0;background:transparent;overflow:hidden;width:100%;height:100%}
+svg{display:block;width:100%;height:100%}
+</style>
+</head>
+<body>
+<svg id="stage" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 302" preserveAspectRatio="xMidYMid meet">
+  <defs id="cat-defs"></defs>
+  <g id="cat-body"></g>
+  <g id="keyboard">{{KEYBOARD_SVG}}</g>
+  <g id="mouse-graphic"></g>
+  <g id="cat-front"></g>
+  <g id="caps-lifted"></g>
+</svg>
+<script>
+"use strict";
+// Desktop cat motion engine (KeyBuddyMotion/View parity in JS): physical
+// ANSI key strikes drive paw targets and keycap presses; the pointer drives
+// gaze and the mouse gesture. The cat itself is a simplified SVG figure
+// anchored on the Mac drawing coordinates (seat 163,177; face center
+// 202,65; eyes at 179/225,65).
+(function(){
+const SVG_NS = "http://www.w3.org/2000/svg";
+const KEYBOARD = document.getElementById("keyboard");
+const BODY = document.getElementById("cat-body");
+const FRONT = document.getElementById("cat-front");
+const LIFTED = document.getElementById("caps-lifted");
+const DEFS = document.getElementById("cat-defs");
+const MOUSE = document.getElementById("mouse-graphic");
+
+const RESTING_LEFT = {x:286, y:164};
+const RESTING_RIGHT = {x:242, y:164};
+const MOUSE_REST = {x:129, y:195};
+const LIFT_LIFETIME = 0.52;
+const PRESSURE_WINDOW = 0.10;
+const TYPING_WINDOW = 0.78;
+const RECENT_MOUSE = 0.80;
+const CLICK_WINDOW = 0.115;
+const HIP_TRAVEL = 24;
+
+const state = {
+  style: null,
+  centers: new Map(),
+  strikes: [],
+  lifts: [],
+  fanDirection: 1,
+  paws: {left:{x:RESTING_LEFT.x, y:RESTING_LEFT.y}, right:{x:RESTING_RIGHT.x, y:RESTING_RIGHT.y}},
+  moves: {left:null, right:null},
+  lastKey: -10, lastMouse: -10, lastClick: -10,
+  mouseAnchor: null, pointer: {x:0, y:0}, clicked: false,
+  demoStart: null, demoStep: -1,
+  nextBlink: 1.5, lastFrame: null, needsFrames: false,
+  reduceMotion: false,
+};
+
+function now() { return performance.now() / 1000; }
+function clamp(value, low, high) { return Math.min(high, Math.max(low, value)); }
+function smoothstep(t) { return t * t * (3 - 2 * t); }
+
+// ---------------------------------------------------------------------------
+// Keyboard geometry + pressed/floating keycaps
+
+function prepareKeyboard() {
+  const groups = KEYBOARD.querySelectorAll("[data-code]");
+  groups.forEach(group => {
+    const code = group.getAttribute("data-code");
+    const center = (group.getAttribute("data-center") || "").split(" ").map(Number);
+    if (!code || center.length !== 2 || center.some(v => !isFinite(v))) return;
+    const face = group.querySelector(".cap-face");
+    const inner = document.createElementNS(SVG_NS, "g");
+    inner.setAttribute("class", "cap-inner");
+    const children = Array.from(group.childNodes);
+    for (const child of children) {
+      if (child.classList && child.classList.contains("cap-side")) continue;
+      inner.appendChild(child);
+    }
+    if (face) {
+      const shadow = document.createElementNS(SVG_NS, "path");
+      shadow.setAttribute("d", face.getAttribute("d"));
+      shadow.setAttribute("fill", "#333633");
+      shadow.setAttribute("class", "cap-shadow");
+      shadow.setAttribute("opacity", "0");
+      inner.appendChild(shadow);
+    }
+    group.appendChild(inner);
+    state.centers.set(code, {x:center[0], y:center[1], group});
+  });
+}
+
+function setPressed(code, fraction) {
+  const entry = state.centers.get(code);
+  if (!entry) return;
+  const amount = clamp(fraction, 0, 1);
+  const inner = entry.group.querySelector(".cap-inner");
+  const shadow = entry.group.querySelector(".cap-shadow");
+  if (inner) inner.setAttribute("transform", "translate(0 " + (2.4 * amount).toFixed(2) + ")");
+  if (shadow) shadow.setAttribute("opacity", (0.17 * amount).toFixed(3));
+}
+
+function launchKeycap(code) {
+  if (state.lifts.length >= 4) {
+    const oldest = state.lifts.shift();
+    if (oldest.node) oldest.node.remove();
+  }
+  const entry = state.centers.get(code);
+  if (!entry) return;
+  const clone = entry.group.cloneNode(true);
+  clone.removeAttribute("data-code");
+  const inner = clone.querySelector(".cap-inner");
+  if (inner) inner.setAttribute("transform", "translate(0 0)");
+  const shadow = clone.querySelector(".cap-shadow");
+  if (shadow) shadow.setAttribute("opacity", "0");
+  let lane = clamp(entry.x, 25, 455);
+  for (const offset of [0, 31, -31, 62, -62, 93, -93]) {
+    const candidate = clamp(entry.x + offset * state.fanDirection, 25, 455);
+    const crowded = state.lifts.some(lift => Math.abs(lift.x - candidate) < 37 && now() - lift.born < 0.26);
+    if (!crowded) { lane = candidate; break; }
+  }
+  state.fanDirection = -state.fanDirection;
+  const node = {node: clone, x: lane, y: entry.y, born: now()};
+  state.lifts.push(node);
+  LIFTED.appendChild(clone);
+}
+
+function renderLifts(current) {
+  for (let index = state.lifts.length - 1; index >= 0; index -= 1) {
+    const lift = state.lifts[index];
+    const t = (current - lift.born) / LIFT_LIFETIME;
+    if (t >= 1) {
+      lift.node.remove();
+      state.lifts.splice(index, 1);
+      continue;
+    }
+    const opacity = Math.min(1, t * 12) * Math.min(1, (1 - t) * 3);
+    const scale = 0.84 + 0.16 * t;
+    lift.node.setAttribute("transform",
+      "translate(" + lift.x.toFixed(1) + " " + (lift.y - 62 * t).toFixed(1) + ") scale(" + scale.toFixed(3) + ")");
+    lift.node.setAttribute("opacity", clamp(opacity, 0, 1).toFixed(3));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Motion API (Mac KeyBuddyMotion.key/click/movedPointer/reset parity)
+
+function key(code, down, timestamp) {
+  const entry = state.centers.get(code);
+  if (!entry) return false;
+  if (down) {
+    const held = state.strikes.some(strike => strike.code === code && strike.up === null);
+    if (held) return false;
+    state.strikes.push({code, center:{x:entry.x, y:entry.y}, down:timestamp, up:null});
+    state.lastKey = timestamp;
+    if (!state.reduceMotion) launchKeycap(code);
+    return true;
+  }
+  let found = false;
+  for (let index = state.strikes.length - 1; index >= 0; index -= 1) {
+    if (state.strikes[index].code === code && state.strikes[index].up === null) {
+      state.strikes[index].up = timestamp;
+      found = true;
+    }
+  }
+  if (!found) return false;
+  state.lastKey = Math.max(state.lastKey, timestamp);
+  return true;
+}
+
+function pointer(nx, ny, clicked, timestamp) {
+  const anchor = state.mouseAnchor;
+  if (anchor === null) {
+    state.mouseAnchor = {x:nx, y:ny};
+    return false;
+  }
+  const threshold = timestamp - state.lastKey < 0.78 ? 8 : 2;
+  const moved = Math.hypot(nx - anchor.x, ny - anchor.y) * 240;
+  if (moved > threshold) {
+    state.mouseAnchor = {x:nx, y:ny};
+    state.lastMouse = Math.max(state.lastMouse, timestamp);
+    if (clicked) state.lastClick = timestamp;
+    state.clicked = clicked;
+    return true;
+  }
+  if (clicked) {
+    state.lastClick = timestamp;
+    state.clicked = true;
+    return true;
+  }
+  state.clicked = false;
+  return false;
+}
+
+function reset() {
+  state.strikes = [];
+  state.lifts.forEach(lift => lift.node.remove());
+  state.lifts = [];
+  state.moves = {left:null, right:null};
+  state.paws = {left:{x:RESTING_LEFT.x, y:RESTING_LEFT.y}, right:{x:RESTING_RIGHT.x, y:RESTING_RIGHT.y}};
+  state.lastKey = -10; state.lastMouse = -10; state.lastClick = -10;
+  state.mouseAnchor = null; state.lastFrame = null;
+}
+
+// ---------------------------------------------------------------------------
+// Paw choreography
+
+function startMove(side, target, timestamp, duration) {
+  state.moves[side] = {from:{x:state.paws[side].x, y:state.paws[side].y}, to:target, start:timestamp, duration};
+}
+
+function pawPosition(side, current) {
+  const move = state.moves[side];
+  if (!move) return null;
+  const t = (current - move.start) / move.duration;
+  if (t >= 1) {
+    state.paws[side] = {x:move.to.x, y:move.to.y};
+    state.moves[side] = null;
+    return state.paws[side];
+  }
+  const eased = smoothstep(clamp(t, 0, 1));
+  return {x:move.from.x + (move.to.x - move.from.x) * eased, y:move.from.y + (move.to.y - move.from.y) * eased};
+}
+
+function assignPaws(current, pressures, mouseBusy, splitX) {
+  // The most recent contact goes to the matching paw (left of the F/G/H/J
+  // split goes left, right goes right); the mouse gesture uses the left paw.
+  const contacted = [];
+  for (const [code, pressure] of pressures) {
+    const entry = state.centers.get(code);
+    if (!entry) continue;
+    contacted.push({code, x:entry.x, y:entry.y, pressure});
+  }
+  contacted.sort((a, b) => a.pressure - b.pressure);
+  for (const strike of contacted) {
+    const side = mouseBusy ? "left" : (strike.x >= splitX ? "right" : "left");
+    const target = {x:strike.x, y:strike.y - 2};
+    const paw = state.paws[side];
+    const distance = Math.hypot(paw.x - target.x, paw.y - target.y);
+    const currentTarget = state.moves[side] ? state.moves[side].to : null;
+    const sameTarget = currentTarget && Math.hypot(currentTarget.x - target.x, currentTarget.y - target.y) < 1;
+    if (!sameTarget && distance > 2) {
+      startMove(side, target, current, Math.min(0.091, 0.052 + distance * 0.00021));
+    }
+  }
+  // Idle paws drift back to their resting spots.
+  for (const side of ["left", "right"]) {
+    if (state.moves[side]) continue;
+    const rest = side === "left" ? RESTING_LEFT : RESTING_RIGHT;
+    const paw = state.paws[side];
+    const busy = pressures.size > 0 && (
+      (side === "left" && Array.from(pressures.keys()).some(code => (state.centers.get(code) || {x:0}).x < splitX)) ||
+      (side === "right" && Array.from(pressures.keys()).some(code => (state.centers.get(code) || {x:0}).x >= splitX)));
+    if (busy) continue;
+    if (Math.hypot(paw.x - rest.x, paw.y - rest.y) > 3) {
+      startMove(side, rest, current, 0.20);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Frame
+
+function tick() {
+  const current = now();
+  const dt = state.lastFrame === null ? 0.016 : Math.min(0.12, current - state.lastFrame);
+  state.lastFrame = current;
+  // Offline demo while disabled (Mac frame() demo parity: local animation,
+  // no keyboard listener — F/J taps and a click on a fixed phase).
+  if (state.demoStart !== null) {
+    const phase = Math.floor((current - state.demoStart) * 6) % 18;
+    if (phase !== state.demoStep) {
+      if (phase === 3) key("KeyF", true, current);
+      if (phase === 4) key("KeyJ", true, current);
+      if (phase === 6) { key("KeyF", false, current); key("KeyJ", false, current); }
+      if (phase === 12) { state.lastMouse = current; state.lastClick = current; }
+      state.demoStep = phase;
+    }
+  }
+  const pressures = new Map();
+  for (const strike of state.strikes) {
+    const pressure = strike.up === null ? 1 : 1 - clamp((current - strike.up) / PRESSURE_WINDOW, 0, 1);
+    const existing = pressures.get(strike.code);
+    if (existing === undefined || pressure > existing) pressures.set(strike.code, pressure);
+  }
+  const typing = current - state.lastKey < TYPING_WINDOW || pressures.size > 0;
+  const recentMouse = current - state.lastMouse < RECENT_MOUSE;
+  const tookMouse = state.lastMouse > state.lastKey + 0.025 && current - state.lastKey > 0.11;
+  const mouseBusy = state.clicked || (recentMouse && (state.lastClick > state.lastKey || tookMouse || !typing));
+  const ready = typing && !mouseBusy;
+
+  // Blink schedule (3.7s / 4.2s alternation, 0.17s long).
+  if (current >= state.nextBlink) {
+    state.nextBlink = current + (Math.floor(current * 7) % 2 ? 4.2 : 3.7);
+  }
+  const blinkPhase = (current - (state.nextBlink - 0.17)) / 0.17;
+  const blinking = blinkPhase > 0 && blinkPhase < 1;
+
+  const breath = Math.sin(current * Math.PI * 2 / 3.6);
+  const lastStrike = state.strikes.length ? state.strikes[state.strikes.length - 1] : null;
+  const landing = clamp((current - state.lastKey - 0.042) / 0.16, 0, 1);
+  const nod = Math.pow(Math.sin(Math.PI * landing), 2);
+  const posture = ready && !state.reduceMotion ? 1 : 0;
+  const mouseLean = mouseBusy && !state.reduceMotion ? 1 : 0;
+
+  const splitEntry = state.centers.get("KeyG");
+  const hEntry = state.centers.get("KeyH");
+  const splitX = splitEntry && hEntry ? (splitEntry.x + hEntry.x) / 2 : 264;
+  assignPaws(current, pressures, mouseBusy, splitX);
+  const leftNow = pawPosition("left", current) || state.paws.left;
+  const rightNow = pawPosition("right", current) || state.paws.right;
+  const leftMoving = state.moves.left !== null;
+  const rightMoving = state.moves.right !== null;
+
+  const lean = 1 - Math.exp(-dt * 17) * 0;
+  // Gaze: while typing look at the struck key; otherwise follow the pointer.
+  let gaze;
+  if (ready && lastStrike) {
+    gaze = {x: clamp((lastStrike.center.x - 247) / 155, -0.95, 0.95), y: 0.95};
+  } else {
+    gaze = {x: clamp(state.pointer.x, -1, 1), y: clamp(state.pointer.y, -1, 1)};
+  }
+
+  // DOM updates.
+  for (const [code, pressure] of pressures) setPressed(code, pressure);
+  state.centers.forEach((entry, code) => {
+    if (!pressures.has(code)) setPressed(code, 0);
+  });
+  renderLifts(current);
+
+  const body = BODY.firstChild;
+  if (body) {
+    const shift = HIP_TRAVEL * mouseLean;
+    body.setAttribute("transform",
+      "translate(" + (163 - shift).toFixed(1) + " " + (174 + 0.85 * breath * (state.reduceMotion ? 0 : 1)).toFixed(2) + ")");
+    const tail = document.getElementById("cat-tail");
+    if (tail) {
+      const lift = posture * 7 + nod * 3.5 + breath * 1.15;
+      tail.setAttribute("d", tailPath(334 + posture * 4, 111 - lift));
+    }
+    const eyeGroup = document.getElementById("cat-eyes");
+    if (eyeGroup) {
+      const pupils = eyeGroup.querySelectorAll(".cat-pupil");
+      const radius = 5.6;
+      pupils.forEach(pupil => {
+        const home = pupil.getAttribute("data-home").split(" ").map(Number);
+        pupil.setAttribute("cx", (home[0] + gaze.x * radius).toFixed(1));
+        pupil.setAttribute("cy", (home[1] + gaze.y * radius * 0.55).toFixed(1));
+      });
+      const lids = eyeGroup.querySelectorAll(".cat-eye");
+      lids.forEach(lid => {
+        lid.setAttribute("transform", "translate(" + home0(lid) + " " + home1(lid) + ") scale(1 " + (blinking ? 0.12 : 1).toFixed(2) + ") translate(" + (-home0(lid)) + " " + (-home1(lid)) + ")");
+      });
+    }
+  }
+  const front = FRONT.firstChild;
+  if (front) {
+    front.setAttribute("transform", "translate(" + (163 - HIP_TRAVEL * mouseLean).toFixed(1) + " 0)");
+    const leftLeg = document.getElementById("leg-left");
+    const rightLeg = document.getElementById("leg-right");
+    const leftPaw = document.getElementById("paw-left");
+    const rightPaw = document.getElementById("paw-right");
+    // Paw coordinates are canvas-absolute; the front group carries the lean
+    // shift, so counteract it here.
+    if (leftLeg) leftLeg.setAttribute("d", legPath(237 - (163 - HIP_TRAVEL * mouseLean), 114, leftNow.x - (163 - HIP_TRAVEL * mouseLean), leftNow.y));
+    if (rightLeg) rightLeg.setAttribute("d", legPath(167 - (163 - HIP_TRAVEL * mouseLean), 105, rightNow.x - (163 - HIP_TRAVEL * mouseLean), rightNow.y));
+    if (leftPaw) leftPaw.setAttribute("cx", leftNow.x - (163 - HIP_TRAVEL * mouseLean));
+    if (leftPaw) leftPaw.setAttribute("cy", leftNow.y);
+    if (rightPaw) rightPaw.setAttribute("cx", rightNow.x - (163 - HIP_TRAVEL * mouseLean));
+    if (rightPaw) rightPaw.setAttribute("cy", rightNow.y);
+  }
+
+  const active = leftMoving || rightMoving || pressures.size > 0 || state.lifts.length > 0 || blinking;
+  state.needsFrames = active;
+  requestAnimationFrame(schedule);
+}
+
+function home0(node) { return (node.getAttribute("data-home") || "0 0").split(" ")[0]; }
+function home1(node) { return (node.getAttribute("data-home") || "0 0").split(" ")[1] || "0"; }
+
+let rafPending = false;
+let idleTimer = null;
+function schedule() {
+  if (state.needsFrames) {
+    if (!rafPending) {
+      rafPending = true;
+      requestAnimationFrame(() => { rafPending = false; tick(); });
+    }
+  } else if (!idleTimer) {
+    idleTimer = setTimeout(() => { idleTimer = null; tick(); }, 83);
+  }
+}
+
+function tailPath(tipX, tipY) {
+  return "M 240 164 C 280 150, " + (tipX - 40).toFixed(1) + " " + (tipY + 30).toFixed(1) + ", " + tipX.toFixed(1) + " " + tipY.toFixed(1);
+}
+
+function legPath(sx, sy, px, py) {
+  const mx = (sx + px) / 2;
+  const my = (sy + py) / 2 + 14;
+  return "M " + sx.toFixed(1) + " " + sy.toFixed(1) + " Q " + mx.toFixed(1) + " " + my.toFixed(1) + ", " + px.toFixed(1) + " " + py.toFixed(1);
+}
+
+// ---------------------------------------------------------------------------
+// Cat figure (simplified Mac drawing; catStyle drives the palette)
+
+function renderCat() {
+  const style = state.style;
+  DEFS.innerHTML = "";
+  BODY.innerHTML = "";
+  FRONT.innerHTML = "";
+  if (!style) return;
+  const colors = palette(style);
+  const coat = colors.coat;
+  const marking = colors.marking;
+  const eyeColor = colors.eyes;
+
+  const gradient = el("linearGradient", {id:"coat-gradient", x1:"0", y1:"0", x2:"0", y2:"1"});
+  gradient.appendChild(el("stop", {offset:"0", "stop-color":lighten(coat, 1.18)}));
+  gradient.appendChild(el("stop", {offset:"1", "stop-color":coat}));
+  DEFS.appendChild(gradient);
+
+  // Tail behind the body.
+  BODY.appendChild(el("path", {id:"cat-tail", d:tailPath(334, 111), fill:"none", stroke:coat, "stroke-width":11, "stroke-linecap":"round"}));
+
+  // Body: seated silhouette (seat 163,177, drawn around the Mac anchor).
+  const body = el("g", {id:"cat-figure", transform:"translate(163 174)"});
+  body.appendChild(el("path", {
+    d:"M -48 8 C -50 -22 -36 -62 -8 -74 C 14 -82 34 -74 40 -56 C 48 -34 52 -8 50 8 Z",
+    fill:"url(#coat-gradient)", stroke:darken(coat, 0.82), "stroke-width":"1.4"
+  }));
+  // Head (face center 202,65 → local 39,-109) + ears.
+  const head = el("g", {id:"cat-head", transform:"translate(39 -109)"});
+  const earTop = style.ears === "tall" ? -6 : (style.ears === "rounded" ? 4 : 0);
+  const earRadius = style.ears === "rounded" ? 6 : 2;
+  head.appendChild(el("path", {d:"M -30 -22 Q -26 " + (-52 - earTop) + " -14 -40", fill:darken(coat, 0.9), stroke:"none"}));
+  head.appendChild(el("path", {d:"M 30 -22 Q 26 " + (-52 - earTop) + " 14 -40", fill:darken(coat, 0.9), stroke:"none"}));
+  head.appendChild(el("circle", {cx:"0", cy:"0", r:"34", fill:"url(#coat-gradient)", stroke:darken(coat, 0.82), "stroke-width":"1.4"}));
+  // Inner ears.
+  head.appendChild(el("path", {d:"M -26 -24 Q -24 -44 -16 -34 Z", fill:marking, opacity:"0.8"}));
+  head.appendChild(el("path", {d:"M 26 -24 Q 24 -44 16 -34 Z", fill:marking, opacity:"0.8"}));
+  // Muzzle + nose.
+  const cheek = style.face === "round" ? 9 : (style.face === "narrow" ? -2 : 3);
+  head.appendChild(el("ellipse", {cx:"0", cy:"16", rx:20 + cheek, ry:13, fill:lighten(coat, 1.25), opacity:"0.55"}));
+  head.appendChild(el("path", {d:"M -4 12 L 4 12 L 0 17 Z", fill:"#b7795c"}));
+  // Pattern markings on the head.
+  if (style.pattern === "tabby") {
+    for (const x of [-11, 0, 11]) {
+      head.appendChild(el("path", {d:"M " + x + " -32 L " + (x - 3) + " -18", stroke:marking, "stroke-width":"3.4", "stroke-linecap":"round", fill:"none", opacity:"0.8"}));
+    }
+    head.appendChild(el("path", {d:"M -30 2 Q -34 10 -28 16 M 30 2 Q 34 10 28 16", stroke:marking, "stroke-width":"2.6", fill:"none", opacity:"0.7"}));
+  } else if (style.pattern === "point") {
+    head.appendChild(el("ellipse", {cx:"0", cy:"2", rx:30, ry:22, fill:marking, opacity:"0.28"}));
+  } else if (style.pattern === "calico") {
+    head.appendChild(el("ellipse", {cx:"-18", cy:"-16", rx:11, ry:8, fill:marking, opacity:"0.85"}));
+    head.appendChild(el("ellipse", {cx:"20", cy:"6", rx:9, ry:7, fill:"#966a50", opacity:"0.8"}));
+  }
+  // Eyes (179/225, 65 canvas → local ±23, 0; diameter 23.5/25).
+  const eyeRadius = style.eyeShape === "wide" ? 12.5 : 11.75;
+  const eyes = el("g", {id:"cat-eyes", transform:"translate(39 -109)"});
+  for (const x of [-23, 23]) {
+    const eye = el("circle", {cx:String(x), cy:"0", r:String(eyeRadius), fill:eyeColor, "data-home":x + " 0", class:"cat-eye"});
+    eyes.appendChild(eye);
+    const pupil = el("circle", {cx:String(x), cy:"0", r:String(eyeRadius * 0.52), fill:"#20242c", "data-home":x + " 0", class:"cat-pupil"});
+    eyes.appendChild(pupil);
+  }
+  BODY.appendChild(body);
+  BODY.appendChild(head);
+  BODY.appendChild(eyes);
+
+  // Mint mouse (canvas 129,195).
+  const mouse = el("g", {transform:"translate(" + MOUSE_REST.x + " " + MOUSE_REST.y + ") rotate(7)"});
+  mouse.appendChild(el("ellipse", {cx:"0", cy:"0", rx:"16", ry:"11", fill:"#a6d3ba", stroke:"#42514d", "stroke-width":"1.2"}));
+  mouse.appendChild(el("path", {d:"M 0 -11 L 0 11", stroke:"#42514d", "stroke-width":"1"}));
+  mouse.appendChild(el("circle", {cx:"-5", cy:"-4", r:"2.6", fill:"#5c6f6a"}));
+  MOUSE.appendChild(mouse);
+
+  // Forelegs (front layer): right shoulder (167,105) reaches the mouse;
+  // left shoulder (237,114) types. White socks for tuxedo/point/calico-left.
+  const sock = style.pattern === "tuxedo" || style.pattern === "point" || style.pattern === "calico";
+  FRONT.appendChild(el("path", {id:"leg-left", d:legPath(237, 114, RESTING_LEFT.x, RESTING_LEFT.y), fill:"none", stroke:coat, "stroke-width":"9", "stroke-linecap":"round"}));
+  FRONT.appendChild(el("path", {id:"leg-right", d:legPath(167, 105, RESTING_RIGHT.x, RESTING_RIGHT.y), fill:"none", stroke:coat, "stroke-width":"9", "stroke-linecap":"round"}));
+  FRONT.appendChild(el("circle", {id:"paw-left", cx:RESTING_LEFT.x, cy:RESTING_LEFT.y, r:"7", fill:sock ? lighten(coat, 1.35) : coat}));
+  FRONT.appendChild(el("circle", {id:"paw-right", cx:RESTING_RIGHT.x, cy:RESTING_RIGHT.y, r:"7", fill:sock ? lighten(coat, 1.35) : coat}));
+}
+
+function palette(style) {
+  const coats = {
+    charcoal:"#292a30", slate:"#75818d", silver:"#bfc3c4", ivory:"#f2e9db",
+    ginger:"#dd964e", cream:"#e6cdab", brown:"#966a50", chocolate:"#634c48",
+  };
+  const eyes = {leaf:"#c6df79", amber:"#f5c16e", aqua:"#9cd8c6", blue:"#95cfee", hazel:"#d5c88c"};
+  return {coat:coats[style.coat] || "#292a30", marking:coats[style.marking] || "#75818d", eyes:eyes[style.eyes] || "#c6df79"};
+}
+
+function lighten(hex, factor) {
+  const [r, g, b] = parse(hex);
+  return rgb(Math.min(255, r * factor), Math.min(255, g * factor), Math.min(255, b * factor));
+}
+function darken(hex, factor) {
+  const [r, g, b] = parse(hex);
+  return rgb(r * factor, g * factor, b * factor);
+}
+function parse(hex) {
+  const value = parseInt(hex.slice(1), 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+}
+function rgb(r, g, b) {
+  return "#" + [r, g, b].map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
+}
+
+// ---------------------------------------------------------------------------
+// Public API (driven by the shell through evaluate_script)
+
+window.__keyBuddy = {
+  style(json) {
+    try { state.style = JSON.parse(json); } catch (error) { state.style = null; }
+    renderCat();
+    state.mouseAnchor = null;
+    state.lastFrame = null;
+    tick();
+  },
+  key(code, down, timestamp) {
+    const consumed = key(code, down, timestamp === undefined ? now() : timestamp / 1000);
+    if (consumed) { state.needsFrames = true; schedule(); }
+    return consumed;
+  },
+  pointer(nx, ny, clicked) {
+    const consumed = pointer(nx, ny, clicked, now());
+    if (consumed) { state.needsFrames = true; schedule(); }
+    return consumed;
+  },
+  demo(on) {
+    if (on) {
+      if (state.demoStart === null) {
+        state.demoStart = now();
+        state.demoStep = -1;
+      }
+    } else {
+      state.demoStart = null;
+      state.demoStep = -1;
+    }
+  },
+  reduceMotion(value) { state.reduceMotion = !!value; },
+  reset,
+};
+
+prepareKeyboard();
+tick();
+})();
+</script>
+</body>
+</html>

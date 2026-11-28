@@ -905,7 +905,7 @@ fn refresh_transfer_cache(core: &mut PocketCore, data_dir: &Path) {
 
 fn import_files(core: &mut PocketCore, shared: &SharedPocket, index: usize) {
     shared.lock().unwrap().dialog_open = true;
-    let selection = open_file_dialog(true);
+    let selection = open_file_dialog(true, "所有文件\0*.*\0All files\0*.*\0");
     shared.lock().unwrap().dialog_open = false;
     let Some(paths) = selection else { return };
     match core.store.item_from_files(paths) {
@@ -928,7 +928,7 @@ fn reconnect_files(core: &mut PocketCore, shared: &SharedPocket, index: usize) {
     }
     let expected = item.files.len();
     shared.lock().unwrap().dialog_open = true;
-    let selection = open_file_dialog(expected > 1);
+    let selection = open_file_dialog(expected > 1, "所有文件\0*.*\0All files\0*.*\0");
     shared.lock().unwrap().dialog_open = false;
     let Some(paths) = selection else { return };
     if paths.len() != expected {
@@ -951,12 +951,14 @@ fn reconnect_files(core: &mut PocketCore, shared: &SharedPocket, index: usize) {
 }
 
 /// Win32 GetOpenFileNameW wrapper (multi-select explorer buffer supported).
-fn open_file_dialog(multi: bool) -> Option<Vec<PathBuf>> {
+/// The filter keeps null separators: "显示名\0*.ext\0..." with a doubled null
+/// terminator supplied by the caller.
+pub fn open_file_dialog(multi: bool, filter: &str) -> Option<Vec<PathBuf>> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OPENFILENAMEW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST,
     };
     let mut buffer = vec![0u16; 32 * 1024];
-    let mut filter: Vec<u16> = "所有文件\0*.*\0All files\0*.*\0\0".encode_utf16().collect();
+    let mut filter: Vec<u16> = format!("{filter}\0").encode_utf16().collect();
     let mut title: Vec<u16> = "放入口袋 / Store in Pocket\0".encode_utf16().collect();
     let mut file = vec![0u16; 1024];
     let mut structure: OPENFILENAMEW = unsafe { std::mem::zeroed() };
@@ -1011,7 +1013,7 @@ fn slot_ready(core: &PocketCore, shared: &SharedPocket) -> bool {
 }
 
 /// Shrinks oversized images so the settings page stays responsive.
-fn downscale_png(data: &[u8], maximum: u32) -> Option<Vec<u8>> {
+pub fn downscale_png(data: &[u8], maximum: u32) -> Option<Vec<u8>> {
     use std::io::Cursor;
     let mut decoder = png::Decoder::new(Cursor::new(data));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);

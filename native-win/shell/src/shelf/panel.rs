@@ -44,7 +44,6 @@ pub struct PanelItem {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelHit {
-    Item(String),
     Button(&'static str),
     None,
 }
@@ -134,11 +133,6 @@ impl Panel {
         ids
     }
 
-    /// Current selection count for worker-side guardrails.
-    pub fn selection_count(&self) -> usize {
-        self.selected.len()
-    }
-
     fn rows_area(&self) -> RECT {
         RECT { left: MARGIN, top: MARGIN + HEADER, right: WIDTH - MARGIN, bottom: HEIGHT - MARGIN - BUTTON_BAR }
     }
@@ -197,12 +191,6 @@ impl Panel {
         PanelHit::None
     }
 
-    /// Double click opens the row (routed through the worker for path access).
-    pub fn double_click(&mut self, x: i32, y: i32) -> Option<String> {
-        self.row_at(x, y)
-    }
-
-    /// Current cursor position converted to panel client coordinates.
     pub fn client_cursor(&self) -> (i32, i32) {
         unsafe {
             use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
@@ -222,11 +210,6 @@ impl Panel {
         let visible = (self.rows_area().bottom - self.rows_area().top) / ROW_HEIGHT;
         let maximum = (rows - visible).max(0);
         self.scroll = (self.scroll - delta / 120).clamp(0, maximum);
-        self.window.request_redraw();
-    }
-
-    /// Requests a repaint (worker-side state changed).
-    pub fn repaint(&self) {
         self.window.request_redraw();
     }
 

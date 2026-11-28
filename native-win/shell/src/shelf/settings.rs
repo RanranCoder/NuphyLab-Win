@@ -161,13 +161,6 @@ pub fn screenshots_dir() -> Option<std::path::PathBuf> {
 // ---------------------------------------------------------------------------
 // Storage
 
-#[derive(Serialize, Deserialize, Default, Debug)]
-struct PersistedSettings {
-    version: i32,
-    settings: Value,
-    keys: Value,
-}
-
 pub fn load(root: &Path) -> (ShelfSettings, CollectionSettings) {
     let mut settings = ShelfSettings::default();
     let mut keys = Keys::default();
@@ -184,6 +177,11 @@ pub fn load(root: &Path) -> (ShelfSettings, CollectionSettings) {
                 }
             }
         }
+    }
+    // Fresh installs start with the Mac initial shortcuts (Mac
+    // LabCommandShortcut defaultValue parity).
+    if keys.shelf.is_none() && keys.clipboard.is_none() && keys.batch.is_none() {
+        keys = default_shortcuts();
     }
     settings.keys = keys;
     let mut collection = CollectionSettings::default();

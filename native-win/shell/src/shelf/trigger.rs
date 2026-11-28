@@ -8,7 +8,6 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -39,7 +38,6 @@ const COLOR_KEY: u32 = 0x00FF00FF; // magenta, COLORREF 0x00BBGGRR
 // Thread messages driving the strip thread (WM_APP + n).
 const TRIGGER_CONFIGURE: u32 = 0x8000 + 1;
 const TRIGGER_SHUTDOWN: u32 = 0x8000 + 2;
-
 struct TriggerEnvironment {
     hwnd: HWND,
     events: Sender<Op>,
@@ -144,12 +142,6 @@ pub fn configure(thread_id: u32, visible: bool, placement: &Placement) {
     }
 }
 
-pub fn shutdown(thread_id: u32) {
-    unsafe {
-        PostThreadMessageW(thread_id, TRIGGER_SHUTDOWN, 0, 0);
-    }
-}
-
 fn placement_code(placement: &Placement) -> i32 {
     match placement {
         Placement::Notch => 0,
@@ -170,11 +162,8 @@ fn placement_from_code(code: isize) -> Placement {
     }
 }
 
-static REGISTERED: OnceLock<()> = OnceLock::new();
-
 unsafe extern "system" fn wnd_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == TRIGGER_CONFIGURE {
-        REGISTERED.get_or_init(|| ());
         configure_strip(hwnd, wparam != 0, &placement_from_code(lparam));
         return 0;
     }

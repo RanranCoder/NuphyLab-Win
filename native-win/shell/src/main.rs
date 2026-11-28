@@ -11,6 +11,7 @@ mod colorpicker;
 mod dragconvert;
 mod hotkey;
 mod https;
+mod keybuddy;
 mod mycommands;
 mod pocket;
 mod power;
@@ -111,6 +112,12 @@ pub enum UserEvent {
     ShelfPanel { show: bool },
     ShelfPanelRefresh,
     ShelfSettingsChanged,
+    /// Key Buddy pushes (worker thread → UI): the transparent window,
+    /// evaluate_script commands, notices and settings refreshes.
+    KeyBuddyPanel { show: bool, position: String, size: String },
+    KeyBuddyCommand { script: String },
+    KeyBuddyNotice { message: String },
+    KeyBuddyChanged,
 }
 
 #[derive(Default)]
@@ -304,6 +311,7 @@ fn begin_terminate(
     voicecontrol_hook: &mut voicecontrol::hotkeys::VoiceControlHook,
     replay_hook: &mut replay::hotkeys::ReplayHook,
     shelf_hook: &mut shelf::hotkeys::ShelfHook,
+    buddy_hook: &mut keybuddy::hotkeys::BuddyHook,
     worker_slot: &WorkerSlot,
     worker_exited: &Arc<AtomicBool>,
     webview_slot: &Rc<RefCell<Option<WebView>>>,
@@ -333,6 +341,7 @@ fn begin_terminate(
     voicecontrol_hook.stop();
     replay_hook.stop();
     shelf_hook.stop();
+    buddy_hook.stop();
     if let Some(webview) = webview_slot.borrow().as_ref() {
         let _ = webview.evaluate_script(
             "window.__AIR_EXITING__ = true; window.dispatchEvent(new Event('nuphylab:shutdown'));",
@@ -424,6 +433,12 @@ fn main() {
     // validation paths in an isolated directory (QA / field-support affordance).
     if std::env::var("AIR_STUDIO_SHELF_QA").ok().as_deref() == Some("1") {
         let code = shelf::run_storage_qa(&data_dir);
+        std::process::exit(code);
+    }
+    // Key Buddy QA: appearance parsing plus settings/cat storage round trips
+    // in an isolated directory (QA / field-support affordance).
+    if std::env::var("AIR_STUDIO_KEYBUDDY_QA").ok().as_deref() == Some("1") {
+        let code = keybuddy::run_storage_qa(&data_dir);
         std::process::exit(code);
     }
     // Drag Convert conversion QA: real image/zip/tar/mergePDF round trips in
@@ -572,6 +587,12 @@ fn main() {
     let mut shelf_hook = shelf::hotkeys::ShelfHook::new(shelf.hook_runtime.clone());
     let mut shelf_panel = shelf::panel::Panel::create(&event_loop);
 
+    // 键盘搭子: gallery worker + event tap + the transparent click-through
+    // wry window (the SVG cat and its motion engine live in the page).
+    let buddy = keybuddy::spawn(&data_dir, log.clone(), proxy.clone());
+    let mut buddy_hook = keybuddy::hotkeys::BuddyHook::new(buddy.hook_runtime.clone());
+    let buddy_window = keybuddy::window::BuddyWindow::create(&event_loop);
+
     // 取色器: shortcut hook + worker + the magnifier loupe and notice windows
     // (the loupe owns the resident DXGI grabber on the UI thread).
     let picker = colorpicker::spawn(&data_dir, log.clone(), proxy.clone(), conflicts);
@@ -678,6 +699,12 @@ fn main() {
                     op: "serverReady".into(),
                     values: serde_json::json!({ "base": url.clone(), "token": state.lock().unwrap().token.clone() }),
                 });
+                buddy_hook.start(buddy.handle.sender());
+                buddy.handle.send(keybuddy::Op::Ipc {
+                    id: 0,
+                    op: "serverReady".into(),
+                    values: serde_json::json!({ "base": url.clone(), "token": state.lock().unwrap().token.clone() }),
+                });
                 selection_handle.send(selection::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
                 selection_hook.start(selection_handle.sender());
                 voice_hook.start(voice.handle.sender());
@@ -687,7 +714,7 @@ fn main() {
                 voicecontrol.handle.send(voicecontrol::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
                 voicecontrol_hook.start(voicecontrol.handle.sender());
                 replay_hook.start(replay_handle.sender());
-                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone(), mycommands_handle.clone(), assist_handle.clone(), picker.handle.clone(), voicecontrol.handle.clone(), replay_handle.clone(), shelf.handle.clone()) {
+                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone(), mycommands_handle.clone(), assist_handle.clone(), picker.handle.clone(), voicecontrol.handle.clone(), replay_handle.clone(), shelf.handle.clone(), buddy.handle.clone()) {
                     Ok(webview) => {
                         if devtools {
                             webview.open_devtools();
@@ -774,6 +801,31 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
             Event::UserEvent(UserEvent::ShelfSettingsChanged) => {
                 if let Some(webview) = webview_slot.borrow().as_ref() {
                     let _ = webview.evaluate_script("window.dispatchEvent(new Event('nuphylab:shelf-settings'));");
+                }
+            }
+            // Key Buddy: window visibility, motion-engine commands, notices.
+            Event::UserEvent(UserEvent::KeyBuddyPanel { show, position, size }) => {
+                if show {
+                    buddy_window.show(&position, &size);
+                } else {
+                    buddy_window.hide();
+                }
+            }
+            Event::UserEvent(UserEvent::KeyBuddyCommand { script }) => {
+                buddy_window.eval(&script);
+            }
+            Event::UserEvent(UserEvent::KeyBuddyNotice { message }) => {
+                if let Some(webview) = webview_slot.borrow().as_ref() {
+                    let script = format!(
+                        "window.dispatchEvent(new CustomEvent('nuphylab:key-buddy-notice',{{detail:{{message:{}}}}}))",
+                        serde_json::to_string(&message).unwrap_or_else(|_| "\"\"".into())
+                    );
+                    let _ = webview.evaluate_script(&script);
+                }
+            }
+            Event::UserEvent(UserEvent::KeyBuddyChanged) => {
+                if let Some(webview) = webview_slot.borrow().as_ref() {
+                    let _ = webview.evaluate_script("window.dispatchEvent(new Event('nuphylab:key-buddy'));");
                 }
             }
             Event::UserEvent(UserEvent::SelectionOverlay { show }) => {
@@ -965,7 +1017,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                 // only then does the shell hand over to Inno Setup.
                 pending_setup = Some(setup);
                 log.append(format!("[updater] installer verified and staged; beginning graceful exit\n").as_bytes());
-                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &mut shelf_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
+                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &mut shelf_hook, &mut buddy_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
             }
             Event::UserEvent(UserEvent::PowerChanged { sleeping }) => {
                 // AppHost.willSleep parity: stop capture before the machine
@@ -1017,7 +1069,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                         }
                     }
                 }
-                TrayAction::Quit => begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &mut shelf_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy),
+                TrayAction::Quit => begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &mut shelf_hook, &mut buddy_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy),
             },
             Event::UserEvent(UserEvent::WorkerExited { code }) => {
                 worker_exited.store(true, Ordering::SeqCst);
@@ -1089,7 +1141,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                 }
             }
             Event::UserEvent(UserEvent::QaAutoQuit) => {
-                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &mut shelf_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
+                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &mut shelf_hook, &mut buddy_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
             }
             Event::WindowEvent { window_id, event: WindowEvent::Focused(focused), .. } if window_id == window.id() => {
                 // applicationDidBecomeActive/ResignActive parity: the editor

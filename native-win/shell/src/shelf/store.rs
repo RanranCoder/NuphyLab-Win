@@ -201,6 +201,11 @@ impl ShelfStore {
         Ok(())
     }
 
+    // customize/sort/reorder and the update_active helper below are the Mac
+    // ShelfStore API surface for rename/reorder/shelf switching, which the
+    // Windows panel does not expose yet (degradation noted in the release
+    // notes). Kept so the storage layer stays parity-complete.
+    #[allow(dead_code)]
     fn update_active(&mut self, block: impl FnOnce(&mut Shelf)) -> Result<(), String> {
         let index = self.active_index()?;
         let mut next = self.model.clone();
@@ -208,6 +213,8 @@ impl ShelfStore {
         self.save(next)
     }
 
+    // Shelf switching API (see customize above): no Windows panel entry yet.
+    #[allow(dead_code)]
     pub fn create(&mut self, name: &str) -> Result<(), String> {
         if self.model.shelves.len() >= MAXIMUM_SHELVES {
             return Err(zh_en("已达到暂存空间或数量上限", "Shelf storage or item limit reached"));
@@ -227,6 +234,7 @@ impl ShelfStore {
         self.save(next)
     }
 
+    #[allow(dead_code)]
     pub fn select(&mut self, id: &str) -> Result<(), String> {
         let mut next = self.model.clone();
         let Some(index) = next.shelves.iter().position(|shelf| shelf.id == id) else {
@@ -237,6 +245,7 @@ impl ShelfStore {
         self.save(next)
     }
 
+    #[allow(dead_code)]
     pub fn close_active(&mut self, default_name: &str) -> Result<(), String> {
         let mut next = self.model.clone();
         let Some(index) = next.shelves.iter().position(|shelf| shelf.id == next.active) else {
@@ -263,6 +272,10 @@ impl ShelfStore {
         self.save(next)
     }
 
+    // Mac ShelfStore API surface for rename/reorder/shelf switching — the
+    // Windows panel does not expose these yet (degradation noted in the
+    // release notes). Kept so the storage layer stays parity-complete.
+    #[allow(dead_code)]
     pub fn customize(&mut self, name: &str, color: &str, symbol: &str, pinned: bool) -> Result<(), String> {
         let trimmed = name.trim();
         if trimmed.is_empty() || trimmed.chars().count() > 80 {
@@ -276,16 +289,18 @@ impl ShelfStore {
         })
     }
 
+    #[allow(dead_code)]
     pub fn sort(&mut self, by_name: bool) -> Result<(), String> {
         self.update_active(|shelf| {
             if by_name {
-                shelf.items.sort_by(|left, right| natural_cmp(&left.title, &right.title));
+                shelf.items.sort_by(|left, right| crate::dragconvert::engine::natural_cmp(&left.title, &right.title));
             } else {
                 shelf.items.sort_by(|left, right| right.created.cmp(&left.created));
             }
         })
     }
 
+    #[allow(dead_code)]
     pub fn reorder(&mut self, ids: &[String], index: usize) -> Result<(), String> {
         self.update_active(|shelf| {
             let selected: Vec<ShelfItem> = shelf.items.iter().filter(|item| ids.contains(&item.id)).cloned().collect();
@@ -698,6 +713,7 @@ impl ShelfStore {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn item_value(item: &ShelfItem) -> serde_json::Value {
         json!({
             "id": item.id,
@@ -744,10 +760,6 @@ fn uuid_like(text: &str) -> bool {
     text.len() == 36 && text.as_bytes()[8] == b'-' && text.as_bytes()[13] == b'-' && text.as_bytes()[18] == b'-' && text.as_bytes()[23] == b'-'
 }
 
-fn natural_cmp(left: &str, right: &str) -> std::cmp::Ordering {
-    crate::dragconvert::engine::natural_cmp(left, right)
-}
-
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -782,7 +794,7 @@ mod tests {
     fn open_creates_default_shelf_and_round_trips() {
         let scratch = Scratch::new("open");
         let root = scratch.path();
-        let mut store = ShelfStore::open(&root, "我的暂存台").unwrap();
+        let store = ShelfStore::open(&root, "我的暂存台").unwrap();
         assert_eq!(store.shelves().len(), 1);
         assert_eq!(store.shelves()[0].name, "我的暂存台");
         assert!(root.join("shelves.json").is_file());
