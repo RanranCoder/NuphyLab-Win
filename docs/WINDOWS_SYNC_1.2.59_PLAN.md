@@ -168,8 +168,8 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 | S3 | UI 层 22 新 + 接线 | 已完成 | c179e8b | 桥 shim 占位拒绝；settings-about-updates.test 已恢复 |
 | S4 | 固件 2.0.0.7（HIDBridge） | 已完成 | 129e2b7 | F4 键位租约不移植（macOS 专属） |
 | S5 | 侧灯状态模式（HIDBridge journal） | 已完成 | 5bbc86b | B3 画面跟随废弃，切 sideOnly 所有权模型 |
-| S6 | 语音输入 Win 原生 | 已完成 | 第 1–3 批 | 第 3 批：LL 键鼠钩子/快捷键录制/冲突检查/分块转写/state 推送（file 转写，realtime 降级） |
-| S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 未开始 | | |
+| S6 | 语音输入 Win 原生 | 已完成 | 第 1–3 批（第 3 批 abb67b7） | 第 3 批：LL 键鼠钩子/快捷键录制/冲突检查/分块转写/state 推送（file 转写，realtime 降级） |
+| S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 进行中 | 2033c65（我的指令）/ a8b36d5（剪贴板） | 屏幕感知待做（需新原生浮窗） |
 | S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 未开始 | | 回放已确认 MF 编码 |
 | S8 | Pocket 磁盘管理 + 暂存台 + KeyBuddy | 未开始 | | Win 重设计 |
 | S9 | 语言/默认侧栏/收尾发布 | 未开始 | | 版本号已确认 1.2.59 |
@@ -239,6 +239,25 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
   - 单测 +24：settings 校验（快捷键保留键/端点凭据查询纯 HTTP、共享 Key 源一致性、tier 规则、词库去重上限、prompt 上限、keyAccount/origin 绑定）、api（分块预算/静音切/强制重叠切/join 去重与换行/base64 已知向量/responses+chat 解析正反例）、capture（WAV 44 字节头逐字段/重采样整比+跨块相位连续/同采样率直通）、hotkeys（精确修饰匹配/防重触发/侧键触发/录制键与 Esc/侧键录制）
 - 验证：cargo test 162 过（hidbridge 10 + keymap 6 + shell 146，voiceinput 新增 24）；cargo check 零警告；npm test 1053 项（1032 过 / 1 flake / 20 跳过）——唯一失败 lighting-ownership「editor work keeps its side strip」为全量并发时序 flake（单跑 6/6 全过，与 S5 记录模式一致）；voice-input-ui 20/20、sidebar-features 16/16 单独复跑确认
 - 偏离计划：①冲突检查不含 pocket 前缀（Win 前缀持有模型不同，记入降级清单）②shortcutLabel 鼠标侧键名用中文固定串（Win 语义 VK 码无 Mac Carbon 名可复用；键盘组合 Ctrl/Alt/Shift 双语通用）③openAccessibility Win 无对应权限概念保持 no-op（UI permissions.accessibility 恒 true）④requestMicrophone 恒成功（桌面应用无麦克风权限弹窗），按设备存在性上报 authorized/denied ⑤F 键修饰组合在 settings 校验层禁止（batch-2 语义保留：裸 F 键合法，由冲突检查拦 codex 占用）⑥Op::ServerReady/server 字段移除（Win 语音 API 壳内直连，不经 server 转发）
+
+### S7a 执行记录（2026-11-28，1/3 我的指令，提交 2033c65）
+- 完成内容：
+  - server/my-commands.mjs（新）：指令库 dataDir/selection-commands.json（Mac 布局 {commands:[...]}，附加 Win enabled 键 Swift Codable 会忽略）；首跑播种 3 内置模板（zh，禁用态=Mac defaults 平价）；pinned-first ordered + zh/en 按模板即时本地化（localized 副本保留 template id，更新后落盘不丢本地化）；save/delete/pin/duplicate/move 语义与错误文案逐条对齐 CommandLibrary.swift（80 字名/8000 字规则/库损坏拒写）
+  - selection-ai.mjs：buildPrompt 支持 instruction 覆盖（「我的指令」user_task + 语言后缀；>8000 拒绝）；stream() 经注入 resolveCommand 解析 action="cmd:<id>"（指令已删→missingCommand）；新增 tryCommand()（规则×样本一次性非流式，样本 100KB 上限）
+  - main.mjs：/api/selection 挂 op="myCommands"（CRUD/status/try）+ stream resolver 接线
+  - 壳 mycommands.rs（新）：桥 worker 转发 /api/selection；组合 UI Status（accessibility true + 快捷键字段空 + 触发降级说明「Windows 版通过智能框选触发指令…独立快捷键即将提供」）；record 拒绝同文案；try 结果写剪贴板（UI 经 issue 行提示「试运行完成，结果已复制到剪贴板」）；webview.rs 摘出 PENDING_BRIDGES（余 7）；main.rs Ready 发 ServerReady
+  - selection/mod.rs：SelectionCore 增 commands/enabled 缓存（refresh_server_state 一并拉取）；enabled_actions 在内置 4 动作后追加 cmd:<id>（仅 enabled 时）；begin_panel_request 面板标题解析指令名
+- 测试：tests/my-commands.test.mjs 9 项（播种/布局、Mac 文件兼容、CRUD 语义、校验+损坏库守卫、enabled 持久化、自定义指令 prompt、假 provider tryCommand、stream 缺指令拒绝）；npm 1061 项（1041 过/0 败/20 跳）；cargo 162；UI 构建过
+- 偏离计划：①Win 触发=智能框选滚轮动作（Mac 独立快捷键+AX 取词+CommandPanel 不移植；面板窗为后续批次评估项）②selection 捕获为图片路径（无本地 OCR，指令跑视觉模型，与现有动作同约束）③try 结果经剪贴板+issue 行呈现（无原生面板）④enabled 默认 false（Mac 平价；开关同时门控滚轮条目）⑤冲突系统未接入 myCommands 快捷键（无快捷键即无冲突；后续加原生快捷键时补 voice/pocket/selection 冲突源）
+
+### S7a 执行记录（2026-11-28，2/3 智能剪贴板，提交 a8b36d5）
+- 完成内容：
+  - 壳 assist.rs（新 ~650 行）：350ms 轮询 GetClipboardSequenceNumber（enabled 门控，基线随暂停刷新防旧载荷回放）；经 pocket clipboard capture 捕获 text/link/richText(仅纯文本)/files/image(PNG)；前台进程 exe 名替代 Mac bundle id（QueryFullProcessImageNameW）；密码管理器默认排除（1password/bitwarden/keepassxc.exe，AssistPrivacy.defaults 平价）；体量守卫 文本 512KiB/图片 PNG 4MiB/文件 128 个
+  - 归档 assist/clipboard-history.json {version, entries:[{id,kind,text,app,at,pinned,files?,image?}]}：原子写；保留期 {1,7,30,90,365} 天 + 数量 {50,100,300,1000} 只删最旧未固定条目（固定条目保留至手动删除且不占上限）；录音期每小时 prune；总库 64MiB 上限
+  - 设置 assist/settings.json {historyEnabled, screenEnabled, days, limit, excluded[]}；retention 拒绝值后重读持久化状态
+  - assistTools 桥对齐 AssistSettings.tsx 契约（state/enable/retention/exclude/unexclude/screenPermission，Status 字段全量）；exclude 暂以「当前前台应用」为目标并在 issue 行回执（应用选择器随面板批次）；open/region/record/clear/cancel 以如实文案拒绝（历史面板/快捷键为后续里程碑）；webview.rs 摘出 assistTools（PENDING_BRIDGES 余 6：dockScenes/voiceControl/colorPicker/keyBuddy/desktopTools/screenReplay）；main.rs 注册+spawn worker+poller
+- 测试：cargo +5（prune 天数/窗口/固定/上限语义、设置校验、exe 前缀排除匹配、Settings 页契约快照、归档 JSON 往返）＝shell 151；cargo check 零警告；app-draft-protection+first-run 27/27
+- 偏离计划：①历史面板/AI 搜索/AI 处理/历史快捷键/粘贴为后续里程碑（本批只做「记录+存储+设置页」，按计划 Win 范围）②排除匹配键=exe 名（非 Mac bundle 前缀；匹配规则保留 hasPrefix 语义）③screenPermission 恒 true（Win 无截屏权限）④feature 字段区分 smart-clipboard/screen-awareness 双开关共用一份设置文件
 
 ```
 ### S1 执行记录（日期）
