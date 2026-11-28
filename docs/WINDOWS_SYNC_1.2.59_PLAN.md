@@ -170,7 +170,7 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 | S5 | 侧灯状态模式（HIDBridge journal） | 已完成 | 5bbc86b | B3 画面跟随废弃，切 sideOnly 所有权模型 |
 | S6 | 语音输入 Win 原生 | 已完成 | 第 1–3 批（第 3 批 abb67b7） | 第 3 批：LL 键鼠钩子/快捷键录制/冲突检查/分块转写/state 推送（file 转写，realtime 降级） |
 | S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 已完成 | 2033c65（我的指令）/ a8b36d5（剪贴板）/ 见屏幕感知提交 | 3/3 屏幕感知：DXGI 捕获+原生问答浮窗+流式提问 |
-| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 进行中 | b9643c3（取色器）/ 9204e49+见下（语音控制） | 2/3 语音控制完成；回放未开始 |
+| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 进行中 | b9643c3（取色器）/ 9204e49+76a2ffe（语音控制） | 2/3 完成；回放设计定稿见执行记录，实现待做 |
 | S8 | Pocket 磁盘管理 + 暂存台 + KeyBuddy | 未开始 | | Win 重设计 |
 | S9 | 语言/默认侧栏/收尾发布 | 未开始 | | 版本号已确认 1.2.59 |
 
@@ -300,6 +300,14 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
   - main.rs/webview.rs：mod+3 个 VoiceControl* UserEvent（Shortcut 推送为 CustomEvent detail=id 字符串）+hook 启停（terminate 链）+ServerReady+voiceControl 桥摘出 PENDING_BRIDGES（余 4：dockScenes/keyBuddy/desktopTools/screenReplay）
 - 验证：cargo 177 shell（+2）/npm 1064（1044/0/20）持平全绿；cargo check 零警告；build+壳 QA 冒烟 exit 0（worker status=0）
 - 偏离计划/降级：①转写=云端 ASR（复用语音输入服务+凭据链），未配置时 listen 如实拒绝 ②无 partial 转写——phase 轮询 authorizing/recording/finishing，transcript 恒空串，words 随最终回复 ③静音检测驱动自动结束（1.6s+12s 上限；Mac 由识别器短语边界驱动）④interpret 的模型配置检查推迟到 server 端（listen 不查模型配置，偏离 Mac listen 前置 guard）⑤裸修饰语音快捷键（"Left Control"）拒绝设置
+
+### S7b 执行记录（S7b-3 Instant Replay，设计定稿，实现待做）
+- 研究结论（UI 契约 + Mac 状态机已读，Win 设计定稿，下会话直接实现）：
+  - UI 契约（ScreenReplay.tsx 已拷）：桥 ops state/start/stop/display{value}/record/cancelRecording/clear/save/play/reveal/permissions；ReplayState{enabled,phase:'off'|'starting'|'recording'|'stopping',saving,display,displays:[{id,name}],lastFile,shortcutLabel,shortcutReady,shortcutIssue,issue,needsScreenPermission}；推送 `nuphylab:screen-replay`；Mac handle 语义（start 异步 token/didFail→stop/save 时钟戳截断/display 选择仅 off 态/lastFile 校验 Replay-*.mp4 无路径分隔）
+  - Win 设计：内存 JPEG 环形缓冲（DXGI 常驻管线每 ~100ms 抓帧→降采样 ≤1280 宽→image crate q85 JPEG；15s×10fps=150 帧 ≤25MB）→ save 取时间戳 ≥now-15s 帧按序解码 → **MF Sink Writer 直接写文件 URL**（SetOutputType MFVideoFormat_H264 / SetInputType RGB32 / MFCreateSample+MFCreateMemoryBuffer / SetSampleTime 定长 1/10s / Finalize；Cargo.toml windows crate 加 "Win32_Media_MediaFoundation"）→ 视频\NuPhy Lab\Replays\Replay-yyyy-MM-dd-HHmmss-xxxxxx.mp4
+  - 显示列表=EnumOutputs DeviceName+GetMonitorInfoW 监视器名；display="main"→primary；断开检测（PowerChanged sleeping→停+清缓冲，main.rs 挂钩点已有）
+  - 快捷键（保存触发）=colorpicker/hotkeys.rs 同构第 4 份复制（Decision::Press→save）；存储 screen-replay.json {display,shortcut?,lastFile?}；play=win::shell_open、reveal=win::show_in_explorer（已有）；permissions no-op（needsScreenPermission 恒 false）
+  - 降级标注：无声（Mac 也无音频——平价）、帧率定长时间戳（回放时长近似）、保存为再编码（2-4s）
 
 ```
 ### S1 执行记录（日期）
