@@ -174,13 +174,12 @@ fn reply_error(slot: &Rc<RefCell<Option<WebView>>>, id: i64, message: &str) {
 /// but their native implementations land with S7–S8. Rejecting the promise
 /// (instead of leaving it pending or absent) keeps every panel on its error
 /// path, which the UI already renders.
-const PENDING_BRIDGES: [&str; 7] = [
+const PENDING_BRIDGES: [&str; 6] = [
     "dockScenes",
     "voiceControl",
     "colorPicker",
     "keyBuddy",
     "desktopTools",
-    "assistTools",
     "screenReplay",
 ];
 
@@ -291,6 +290,7 @@ pub fn build(
     updater: crate::updater::UpdaterHandle,
     voice: crate::voiceinput::VoiceHandle,
     mycommands: crate::mycommands::MyCommandsHandle,
+    assist: crate::assist::AssistHandle,
 ) -> Result<WebView, wry::Error> {
     let navigation_log = log.clone();
     let ipc_hotkeys = hotkeys.clone();
@@ -304,6 +304,7 @@ pub fn build(
     let ipc_updater = updater;
     let ipc_voice = voice;
     let ipc_mycommands = mycommands;
+    let ipc_assist = assist;
     let download_log = log.clone();
     WebViewBuilder::new()
         .with_url(url.to_string())
@@ -357,6 +358,12 @@ pub fn build(
                     // mycommands worker; the Status gains the Windows trigger
                     // note (macOS standalone shortcut has no Windows equivalent).
                     ipc_mycommands.send(crate::mycommands::Op::Ipc { id, values: payload });
+                }
+                "assistTools" => {
+                    // 智能辅助: clipboard history settings answered by the
+                    // assist worker; panel/shortcut ops reject with the
+                    // milestone note (screen awareness follows).
+                    ipc_assist.send(crate::assist::Op::Ipc { id, values: payload });
                 }
                 bridge if PENDING_BRIDGES.contains(&bridge) => {
                     // Placeholder rejections for the 1.2.59 panels whose native
