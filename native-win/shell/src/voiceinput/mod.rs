@@ -3,7 +3,12 @@
 // calls, clipboard insertion and the bridge ops answered from a dedicated
 // worker thread. The JSON shapes follow the macOS implementation so runtime
 // diagnostics and the settings file stay portable.
+pub mod api;
+pub mod capture;
+pub mod insertion;
 pub mod settings;
+
+use capture::CaptureHandle;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -26,6 +31,8 @@ pub enum Op {
     /// Shortcut capture finished (pocket recorder parity).
     Recorded { outcome: Value },
     RecordTimeout,
+    /// The capture thread finished with 16 kHz mono samples or an error.
+    CaptureDone { generation: u64, samples: Option<Vec<f32>> },
 }
 
 #[derive(Clone)]
@@ -70,6 +77,9 @@ pub struct VoiceCore {
     pub service_presets: Value,
     pub default_cleanup_prompt: String,
     pub server: Option<(String, String)>,
+    pub capture: Option<CaptureHandle>,
+    pub session_keys: Option<(String, String)>,
+    pub preview: bool,
 }
 
 impl VoiceCore {
@@ -132,6 +142,9 @@ impl VoiceCore {
             service_presets,
             default_cleanup_prompt,
             server: None,
+            capture: None,
+            session_keys: None,
+            preview: false,
         }
     }
 
@@ -170,19 +183,20 @@ pub fn spawn(data_dir: &Path, log: Arc<WorkerLog>, proxy: EventLoopProxy<UserEve
     let (sender, receiver) = channel::<Op>();
     let handle = VoiceHandle { sender };
     let worker_core = core.clone();
+    let worker_handle = handle.clone();
     std::thread::Builder::new()
         .name("voice-worker".into())
-        .spawn(move || worker_loop(worker_core, receiver, log, proxy))
+        .spawn(move || worker_loop(worker_core, worker_handle, receiver, log, proxy))
         .expect("voice worker thread");
     handle
 }
 
-fn worker_loop(core: SharedCore, receiver: Receiver<Op>, log: Arc<WorkerLog>, proxy: EventLoopProxy<UserEvent>) {
+fn worker_loop(core: SharedCore, handle: VoiceHandle, receiver: Receiver<Op>, log: Arc<WorkerLog>, proxy: EventLoopProxy<UserEvent>) {
     while let Ok(op) = receiver.recv() {
         match op {
             Op::Ipc { id, values } => {
                 let action = values.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
-                let reply = handle_action(&core, &action, &values, &log);
+                let reply = handle_action(&core, &action, &values, &log, &handle);
                 let state = state_snapshot(&core);
                 let payload = state.to_string();
                 let _ = proxy.send_event(UserEvent::BridgeReply { id, ok: reply.is_none(), payload: Some(payload), error: reply.clone() });
@@ -193,14 +207,18 @@ fn worker_loop(core: SharedCore, receiver: Receiver<Op>, log: Arc<WorkerLog>, pr
             }
             Op::HotkeyToggle => {
                 let guard = core.lock().unwrap();
-                if guard.enabled && !guard.shortcut_recording {
-                    let phase = guard.phase.clone();
-                    drop(guard);
-                    if phase == "recording" {
-                        finish_recording(&core);
-                    } else {
-                        start_recording(&core);
-                    }
+                let phase = guard.phase.clone();
+                let enabled = guard.enabled;
+                let busy = matches!(phase.as_str(), "starting" | "recording" | "transcribing" | "cleaning" | "inserting" | "pending");
+                drop(guard);
+                if !enabled {
+                    continue;
+                }
+                match phase.as_str() {
+                    "recording" => finish_recording(&core),
+                    "pending" => insert_pending(&core),
+                    _ if !busy => start_recording(&core, &handle),
+                    _ => {}
                 }
             }
             Op::HotkeyCancel => {
@@ -210,13 +228,16 @@ fn worker_loop(core: SharedCore, receiver: Receiver<Op>, log: Arc<WorkerLog>, pr
                 }
             }
             Op::Recorded { .. } | Op::RecordTimeout => {}
+            Op::CaptureDone { generation, samples } => {
+                complete_session(&core, generation, samples, &log);
+            }
         }
     }
 }
 
 /// Mirrors the Mac controller's message contract: mutations own their result,
 /// and every reply carries the full state snapshot.
-fn handle_action(core: &SharedCore, action: &str, body: &Value, log: &Arc<WorkerLog>) -> Option<String> {
+fn handle_action(core: &SharedCore, action: &str, body: &Value, log: &Arc<WorkerLog>, handle: &VoiceHandle) -> Option<String> {
     let mut guard = core.lock().unwrap();
     if guard.load_issue.contains("无法读取") {
         return Some(guard.load_issue.clone());
@@ -243,7 +264,12 @@ fn handle_action(core: &SharedCore, action: &str, body: &Value, log: &Arc<Worker
         }
         "toggleRecording" => {
             drop(guard);
-            start_recording(core);
+            let phase = core.lock().unwrap().phase.clone();
+            match phase.as_str() {
+                "recording" => finish_recording(core),
+                "pending" => insert_pending(core),
+                _ => start_recording(core, handle),
+            }
             None
         }
         "cancelRecording" => {
@@ -457,34 +483,207 @@ fn reset_session(guard: &mut VoiceCore, message: &str) {
 
 fn cancel(core: &SharedCore) {
     let mut guard = core.lock().unwrap();
+    if let Some(handle) = guard.capture.take() {
+        handle.stop.store(true, Ordering::Relaxed);
+    }
+    guard.session_keys = None;
+    guard.preview = false;
     reset_session(&mut guard, "本次输入已取消。");
 }
 
-fn start_recording(core: &SharedCore) {
+fn fail(core: &SharedCore, text: &str) {
     let mut guard = core.lock().unwrap();
-    if guard.enabled && guard.phase != "starting" && guard.phase != "recording" {
+    if let Some(handle) = guard.capture.take() {
+        handle.stop.store(true, Ordering::Relaxed);
+    }
+    guard.session_keys = None;
+    guard.preview = false;
+    guard.generation += 1;
+    guard.phase = "error".into();
+    guard.message = text.to_string();
+    guard.level = 0.0;
+    guard.raw_text.clear();
+    guard.cleaned_text.clear();
+    guard.delivery.clear();
+}
+
+fn start_recording(core: &SharedCore, handle: &VoiceHandle) {
+    {
+        let mut guard = core.lock().unwrap();
+        if !guard.enabled || matches!(guard.phase.as_str(), "starting" | "recording" | "transcribing" | "cleaning" | "inserting" | "pending") {
+            return;
+        }
         guard.generation += 1;
-        guard.phase = "starting".into();
-        guard.message = String::new();
+        guard.phase = "recording".into();
+        guard.message = "正在录音…".into();
         guard.raw_text.clear();
         guard.cleaned_text.clear();
         guard.delivery.clear();
         guard.timings = json!({});
         guard.elapsed = 0.0;
         guard.level = 0.0;
-        // Windows milestone: file transcription. The capture thread is wired in
-        // the S6 capture module; until a device is available the session stays
-        // in starting and reports the microphone issue through fail().
-        guard.phase = "error".into();
-        guard.message = "Windows 录音管线将在本版本后续构建中启用，当前未开始录音。".into();
+        guard.preview = true;
+        let capture = CaptureHandle::default();
+        guard.capture = Some(capture.clone());
+        let uid = guard.settings.microphone_uid.clone();
+        let generation = guard.generation;
+        drop(guard);
+        let worker = handle.clone();
+        let log = Arc::new(WorkerLog::new(std::env::temp_dir().join("voice-capture.log")));
+        std::thread::Builder::new()
+            .name("voice-capture".into())
+            .spawn(move || {
+                let samples = capture::record(capture, &uid, &log);
+                let _ = worker.send(Op::CaptureDone { generation, samples: samples.ok() });
+            })
+            .ok();
     }
 }
 
 fn finish_recording(core: &SharedCore) {
     let mut guard = core.lock().unwrap();
-    if guard.phase == "recording" {
-        reset_session(&mut guard, "录音已结束。");
+    if guard.phase != "recording" {
+        return;
     }
+    guard.phase = "transcribing".into();
+    guard.message = "正在识别语音…".into();
+    if let Some(handle) = guard.capture.take() {
+        handle.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The pending-phase action: paste the retained refined text once the user has
+/// selected a destination input field.
+fn insert_pending(core: &SharedCore) {
+    {
+        let mut guard = core.lock().unwrap();
+        if guard.phase != "pending" || guard.cleaned_text.is_empty() {
+            return;
+        }
+        guard.phase = "inserting".into();
+        guard.message = "正在填入已整理的文字…".into();
+        let text = guard.cleaned_text.clone();
+        drop(guard);
+        let result = insertion::insert(&text);
+        let mut guard = core.lock().unwrap();
+        guard.delivery = result.message().to_string();
+        match result {
+            insertion::InsertResult::Dispatched => {
+                guard.phase = "done".into();
+                guard.message = "输入完成。".into();
+            }
+            insertion::InsertResult::Copied => {
+                guard.phase = "pending".into();
+                guard.message = "文字已保留。点击输入框后按快捷键即可粘贴；Esc 取消。".into();
+            }
+        }
+    }
+}
+
+/// The transcription → refinement → insertion pipeline. The samples arrive on
+/// the worker thread; every API call reports its progress through the phase.
+fn complete_session(core: &SharedCore, generation: u64, samples: Option<Vec<f32>>, log: &Arc<WorkerLog>) {
+    let audio = {
+        let mut guard = core.lock().unwrap();
+        if guard.generation != generation || guard.phase != "transcribing" {
+            return;
+        }
+        guard.capture = None;
+        match samples {
+            Some(samples) if !samples.is_empty() => capture::wav_bytes(&samples),
+            _ => {
+                drop(guard);
+                fail(core, "没有录到声音，请检查麦克风后重试。");
+                return;
+            }
+        }
+    };
+    let (settings, keys) = {
+        let guard = core.lock().unwrap();
+        (guard.settings.clone(), read_session_keys(&guard))
+    };
+    let keys = match keys {
+        Ok(keys) => keys,
+        Err(error) => {
+            fail(core, &error);
+            return;
+        }
+    };
+    let started = Instant::now();
+    let raw = match api::transcribe(&audio, &settings, &keys.1) {
+        Ok(raw) => raw,
+        Err(error) => {
+            log.append(format!("[voice] asr failed: {error}\n").as_bytes());
+            fail(core, &error);
+            return;
+        }
+    };
+    {
+        let mut guard = core.lock().unwrap();
+        if guard.generation != generation {
+            return;
+        }
+        guard.raw_text = raw.clone();
+        guard.phase = "cleaning".into();
+        guard.message = "正在整理语句…".into();
+    }
+    if raw.trim().is_empty() {
+        fail(core, "没有识别到有效文字，请再试一次。");
+        return;
+    }
+    let default_prompt = core.lock().unwrap().default_cleanup_prompt.clone();
+    let prompt = settings.resolved_cleanup_prompt(&default_prompt).unwrap_or(default_prompt);
+    let cleaned = match api::cleanup(&raw, &settings, &keys.0, &prompt) {
+        Ok(cleaned) => cleaned,
+        Err(error) => {
+            log.append(format!("[voice] cleanup failed: {error}\n").as_bytes());
+            fail(core, &error);
+            return;
+        }
+    };
+    {
+        let mut guard = core.lock().unwrap();
+        if guard.generation != generation {
+            return;
+        }
+        if cleaned.trim().is_empty() {
+            drop(guard);
+            fail(core, "整理后没有正文，原始转写已保留，可复制原文。");
+            return;
+        }
+        guard.cleaned_text = cleaned.clone();
+        guard.phase = "inserting".into();
+        guard.message = "正在自动输入…".into();
+    }
+    let result = insertion::insert(&cleaned);
+    let mut guard = core.lock().unwrap();
+    if guard.generation != generation {
+        return;
+    }
+    guard.delivery = result.message().to_string();
+    let elapsed = (Instant::now() - started).as_secs_f64();
+    guard.timings = json!({"total": elapsed});
+    match result {
+        insertion::InsertResult::Dispatched => {
+            guard.phase = "done".into();
+            guard.message = "输入完成。".into();
+        }
+        insertion::InsertResult::Copied => {
+            guard.phase = "done".into();
+            guard.message = "已复制到剪贴板。".into();
+        }
+    }
+}
+
+fn read_session_keys(guard: &VoiceCore) -> Result<(String, String), String> {
+    let cleanup = settings::read_key("cleanup", &guard.settings)?;
+    let cleanup = cleanup.filter(|key| !key.is_empty()).ok_or_else(|| "请先在设置中保存 API Key。".to_string())?;
+    let asr = if guard.settings.shared_key {
+        cleanup.clone()
+    } else {
+        settings::read_key("asr", &guard.settings)?.filter(|key| !key.is_empty()).ok_or_else(|| "请先保存语音识别 API Key。".to_string())?
+    };
+    Ok((cleanup, asr))
 }
 
 fn state_snapshot(core: &SharedCore) -> Value {
@@ -525,12 +724,6 @@ fn state_snapshot(core: &SharedCore) -> Value {
     })
 }
 
-// The capture thread feeds the transcriber through a bounded queue; both run
-// on the worker loop's own thread pool (spawned per session).
-pub(crate) struct SessionTiming {
-    pub began: Instant,
-}
-
-pub(crate) fn sleep_quiet(millis: u64) {
-    std::thread::sleep(Duration::from_millis(millis));
-}
+// The capture thread feeds the transcriber through the worker channel; level
+// and elapsed ride the shared CaptureHandle atomics.
+use std::sync::atomic::Ordering;
