@@ -25,11 +25,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/bohu8264/NuPhyLab.git"
+    "url": "https://github.com/RanranCoder/NuphyLab-Win.git"
   },
-  "homepage": "https://github.com/bohu8264/NuPhyLab",
+  "homepage": "https://github.com/RanranCoder/NuphyLab-Win",
   "bugs": {
-    "url": "https://github.com/bohu8264/NuPhyLab/issues"
+    "url": "https://github.com/RanranCoder/NuphyLab-Win/issues"
   },
   "devDependencies": {
     "png2icons": "^2.0.1"
