@@ -73,6 +73,18 @@ pub enum UserEvent {
     /// Voice Input state changed (worker thread → UI thread): pushes the
     /// fresh snapshot into the page as a `nuphylab:voice-input-state` event.
     VoiceStateChanged,
+    /// Screen Awareness windows and streaming updates (worker thread → UI):
+    /// the native Q&A panel, the region overlay and the stream lifecycle.
+    AssistPanel { show: bool, x: i32, y: i32 },
+    AssistOverlay { show: bool },
+    AssistThumbnail { png: Vec<u8> },
+    AssistContext { scope: String, note: String },
+    AssistNote { status: String, note: String },
+    AssistResume { scope: String },
+    AssistWindowList { windows: Vec<String> },
+    AssistBegin { generation: u64 },
+    AssistDelta { generation: u64, text: String },
+    AssistDone { generation: u64, ok: bool, text: String },
     /// The installer is verified and staged: run the graceful-quit chain and
     /// hand over to Inno Setup after the worker exits.
     UpdateInstallReady { setup: String },
@@ -521,9 +533,12 @@ fn main() {
     // panel is the Windows trigger).
     let mycommands_handle = mycommands::spawn(log.clone(), proxy.clone());
 
-    // 智能辅助 (clipboard history recorder + settings bridge; screen awareness
-    // follows in a later milestone). The poller records while enabled.
+    // 智能辅助 (clipboard history recorder + settings bridge + screen
+    // awareness). The poller records while enabled; the native Q&A panel and
+    // the region overlay answer the screen-awareness feature.
     let assist_handle = assist::spawn(&data_dir, log.clone(), proxy.clone());
+    let mut assist_overlay = selection::overlay::Overlay::create(&event_loop);
+    let mut assist_panel = assist::panel::Panel::create(&event_loop, assist_handle.sender());
 
     let mut tray = match tray_icon {
         Some(icon) => {
@@ -601,6 +616,7 @@ fn main() {
                 selection_hook.start(selection_handle.sender());
                 voice_hook.start(voice.handle.sender());
                 mycommands_handle.send(mycommands::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
+                assist_handle.send(assist::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
                 match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone(), mycommands_handle.clone(), assist_handle.clone()) {
                     Ok(webview) => {
                         if devtools {
@@ -737,6 +753,52 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                     );
                     let _ = webview.evaluate_script(&script);
                 }
+            }
+            // Screen Awareness: worker → panel/overlay window mutations.
+            Event::UserEvent(UserEvent::AssistPanel { show, x, y }) => {
+                if show {
+                    if x >= 0 && y >= 0 {
+                        assist_panel.show_at(x, y);
+                    } else {
+                        assist_panel.show_here();
+                    }
+                } else {
+                    assist_panel.hide();
+                }
+            }
+            Event::UserEvent(UserEvent::AssistOverlay { show }) => {
+                if show {
+                    assist_overlay.show();
+                } else {
+                    assist_overlay.hide();
+                }
+            }
+            Event::UserEvent(UserEvent::AssistThumbnail { png }) => {
+                assist_panel.set_thumbnail_png(&png);
+            }
+            Event::UserEvent(UserEvent::AssistContext { scope, note }) => {
+                assist_panel.set_context(&scope, &note);
+                assist_panel.focus_edit();
+            }
+            Event::UserEvent(UserEvent::AssistNote { status, note }) => {
+                assist_panel.set_status(&status, &note);
+            }
+            Event::UserEvent(UserEvent::AssistResume { scope }) => {
+                assist_panel.show_interaction(&scope);
+                assist_panel.show_here();
+            }
+            Event::UserEvent(UserEvent::AssistWindowList { windows }) => {
+                assist_panel.set_windows(windows);
+                assist_panel.show_here();
+            }
+            Event::UserEvent(UserEvent::AssistBegin { generation }) => {
+                assist_panel.begin_request(generation);
+            }
+            Event::UserEvent(UserEvent::AssistDelta { generation, text }) => {
+                assist_panel.append_delta(generation, &text);
+            }
+            Event::UserEvent(UserEvent::AssistDone { generation, ok, text }) => {
+                assist_panel.finish(generation, ok, &text);
             }
             Event::UserEvent(UserEvent::UpdateInstallReady { setup }) => {
                 // Stage the installer, then run the graceful-quit chain: the
@@ -981,6 +1043,83 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
             }
             Event::RedrawRequested(window_id) if window_id == selection_panel.window.id() => {
                 selection_panel.repaint();
+            }
+            // Screen Awareness region overlay: same rubber-band gesture as the
+            // smart selection overlay; the rect goes to the assist worker.
+            Event::WindowEvent { window_id, event: WindowEvent::MouseInput { button: tao::event::MouseButton::Left, state: tao::event::ElementState::Pressed, .. }, .. }
+                if window_id == assist_overlay.window.id() =>
+            {
+                let (x, y) = assist_overlay.client_cursor();
+                assist_overlay.on_mouse_down(x, y);
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::MouseInput { button: tao::event::MouseButton::Left, state: tao::event::ElementState::Released, .. }, .. }
+                if window_id == assist_overlay.window.id() =>
+            {
+                if let Some(rect) = assist_overlay.on_mouse_up() {
+                    assist_handle.send(assist::Op::OverlayCaptured { rect });
+                }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CursorMoved { .. }, .. }
+                if window_id == assist_overlay.window.id() =>
+            {
+                let (x, y) = assist_overlay.client_cursor();
+                assist_overlay.on_mouse_move(x, y);
+            }
+            Event::RedrawRequested(window_id) if window_id == assist_overlay.window.id() => {
+                assist_overlay.repaint();
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. }
+                if window_id == assist_overlay.window.id() || window_id == assist_panel.window.id() =>
+            {
+                if window_id == assist_overlay.window.id() {
+                    assist_overlay.hide();
+                    assist_handle.send(assist::Op::RegionCancelled);
+                } else {
+                    assist_panel.hide();
+                    assist_handle.send(assist::Op::PanelClose);
+                }
+            }
+            // Screen Awareness panel: button clicks, Esc dismiss (the Edit
+            // subclass forwards Enter/Esc itself), drag-to-move via header.
+            Event::WindowEvent { window_id, event: WindowEvent::MouseInput { button: tao::event::MouseButton::Left, state: tao::event::ElementState::Pressed, .. }, .. }
+                if window_id == assist_panel.window.id() =>
+            {
+                let (x, y) = assist_panel.client_cursor();
+                match assist_panel.click(x, y) {
+                    assist::panel::Click::Close => {
+                        assist_panel.hide();
+                        assist_handle.send(assist::Op::PanelClose);
+                    }
+                    assist::panel::Click::Header => {
+                        let _ = assist_panel.window.drag_window();
+                    }
+                    assist::panel::Click::Back => assist_handle.send(assist::Op::PanelBack),
+                    assist::panel::Click::WindowList => assist_handle.send(assist::Op::PanelWindowList),
+                    assist::panel::Click::Region => assist_handle.send(assist::Op::PanelRegion),
+                    assist::panel::Click::Quick(index) => assist_handle.send(assist::Op::PanelQuick { kind: index }),
+                    assist::panel::Click::Copy => assist_handle.send(assist::Op::PanelCopy),
+                    assist::panel::Click::Send => {
+                        let text = assist_panel.read_question();
+                        if !text.is_empty() {
+                            assist_handle.send(assist::Op::PanelAsk { text });
+                            assist_panel.clear_question();
+                            assist_panel.focus_edit();
+                        }
+                    }
+                    assist::panel::Click::WindowRow(index) => assist_handle.send(assist::Op::PanelWindowSelected { index }),
+                    assist::panel::Click::None => {}
+                }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::KeyboardInput { event: key_event, is_synthetic: _, .. }, .. }
+                if window_id == assist_panel.window.id() =>
+            {
+                if key_event.state == tao::event::ElementState::Pressed && key_event.physical_key == tao::keyboard::KeyCode::Escape {
+                    assist_panel.hide();
+                    assist_handle.send(assist::Op::PanelClose);
+                }
+            }
+            Event::RedrawRequested(window_id) if window_id == assist_panel.window.id() => {
+                assist_panel.repaint();
             }
             Event::LoopDestroyed => {
                 if pending_save {

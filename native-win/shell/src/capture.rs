@@ -195,6 +195,14 @@ fn create_pipeline() -> ComResult<Pipeline> {
 /// encodes the sub-rect as PNG. `rect` is (x0, y0, x1, y1) in virtual-desktop
 /// coordinates; it is clamped to the chosen output.
 pub fn capture_region_png(rect: (i32, i32, i32, i32)) -> Result<Vec<u8>, String> {
+    let (rgba, width, height) = capture_region_rgba(rect)?;
+    encode_png(&rgba, width, height)
+}
+
+/// One-shot region capture returning raw RGBA pixels plus dimensions. Screen
+/// awareness masks excluded windows and re-encodes; Smart Selection goes
+/// straight to `capture_region_png`.
+pub fn capture_region_rgba(rect: (i32, i32, i32, i32)) -> Result<(Vec<u8>, u32, u32), String> {
     let (rect_x0, rect_y0, rect_x1, rect_y1) = rect;
     if rect_x1 - rect_x0 < 1 || rect_y1 - rect_y0 < 1 {
         return Err("选区太小".into());
@@ -276,7 +284,35 @@ pub fn capture_region_png(rect: (i32, i32, i32, i32)) -> Result<Vec<u8>, String>
                 rgba.push(pixels[offset + 3]);
             }
         }
-        encode_png(&rgba, width as u32, height as u32)
+        Ok((rgba, width as u32, height as u32))
+    }
+}
+
+/// Full desktop rect of the monitor under the cursor, (x0, y0, x1, y1) in
+/// virtual-desktop coordinates (AssistScreenCapture.openScreen parity: the
+/// display the pointer is on gets captured).
+pub fn monitor_rect_at_cursor() -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    unsafe {
+        let mut point = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut point) == 0 {
+            return None;
+        }
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() {
+            return None;
+        }
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let rect = info.rcMonitor;
+        Some((rect.left, rect.top, rect.right, rect.bottom))
     }
 }
 
@@ -306,7 +342,9 @@ fn find_output_for(x: i32, y: i32) -> Result<Option<IDXGIOutput>, String> {
     }
 }
 
-fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+/// Encodes RGBA pixels as PNG (shared by the selection and assist capture
+/// paths).
+pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     let mut encoded = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut encoded, width, height);

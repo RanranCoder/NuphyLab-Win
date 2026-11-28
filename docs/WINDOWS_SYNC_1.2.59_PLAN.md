@@ -169,7 +169,7 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 | S4 | 固件 2.0.0.7（HIDBridge） | 已完成 | 129e2b7 | F4 键位租约不移植（macOS 专属） |
 | S5 | 侧灯状态模式（HIDBridge journal） | 已完成 | 5bbc86b | B3 画面跟随废弃，切 sideOnly 所有权模型 |
 | S6 | 语音输入 Win 原生 | 已完成 | 第 1–3 批（第 3 批 abb67b7） | 第 3 批：LL 键鼠钩子/快捷键录制/冲突检查/分块转写/state 推送（file 转写，realtime 降级） |
-| S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 进行中 | 2033c65（我的指令）/ a8b36d5（剪贴板） | 屏幕感知待做（需新原生浮窗） |
+| S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 已完成 | 2033c65（我的指令）/ a8b36d5（剪贴板）/ 见屏幕感知提交 | 3/3 屏幕感知：DXGI 捕获+原生问答浮窗+流式提问 |
 | S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 未开始 | | 回放已确认 MF 编码 |
 | S8 | Pocket 磁盘管理 + 暂存台 + KeyBuddy | 未开始 | | Win 重设计 |
 | S9 | 语言/默认侧栏/收尾发布 | 未开始 | | 版本号已确认 1.2.59 |
@@ -258,6 +258,16 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
   - assistTools 桥对齐 AssistSettings.tsx 契约（state/enable/retention/exclude/unexclude/screenPermission，Status 字段全量）；exclude 暂以「当前前台应用」为目标并在 issue 行回执（应用选择器随面板批次）；open/region/record/clear/cancel 以如实文案拒绝（历史面板/快捷键为后续里程碑）；webview.rs 摘出 assistTools（PENDING_BRIDGES 余 6：dockScenes/voiceControl/colorPicker/keyBuddy/desktopTools/screenReplay）；main.rs 注册+spawn worker+poller
 - 测试：cargo +5（prune 天数/窗口/固定/上限语义、设置校验、exe 前缀排除匹配、Settings 页契约快照、归档 JSON 往返）＝shell 151；cargo check 零警告；app-draft-protection+first-run 27/27
 - 偏离计划：①历史面板/AI 搜索/AI 处理/历史快捷键/粘贴为后续里程碑（本批只做「记录+存储+设置页」，按计划 Win 范围）②排除匹配键=exe 名（非 Mac bundle 前缀；匹配规则保留 hasPrefix 语义）③screenPermission 恒 true（Win 无截屏权限）④feature 字段区分 smart-clipboard/screen-awareness 双开关共用一份设置文件
+
+### S7a 执行记录（2026-11-28，3/3 屏幕感知）
+- 完成内容：
+  - capture.rs：monitor_rect_at_cursor（GetCursorPos+MonitorFromPoint+GetMonitorInfoW，光标所在显示器桌面矩形）；capture_region_png 拆出 capture_region_rgba（返回原始 RGBA 供遮罩/缩放后编码）；encode_png 公开
+  - assist/screen.rs（新，~470 行）：窗口枚举 EnumWindows+DWM（DWMWA_CLOAKED 剔除幻影 UWP、DWMWA_EXTENDED_FRAME_BOUNDS 可见边界、own-pid/toolwindow/iconic 过滤、exe 名=QueryFullProcessImageNameW）；eligible/exe_allows（与剪贴板排除共用语义，AssistSettings::excluded_allows 改为委托）；excluded_masks（整屏/单窗捕获时把排除应用窗口矩形涂黑，遮盖其后窗口，Mac masked() 平价）+region_overlaps_excluded（框选撞排除应用→整次拒绝，Mac region() 平价）+has_allowed_window（仅排除应用的显示器拒绝）+region_apps；fit_png_budget（PNG>5MiB 逐步减半至 480px 下限，防超 server 8MiB base64 上限）；快捷提问 QuickKind{总结/翻译/解释}+language_name 16 语言映射（Mac ask() 文案平价）
+  - assist/panel.rs（新，~700 行）：原生 GDI 问答浮窗（selection/panel.rs 同款工艺）——截图预览缩略图、总结/翻译/解释快捷按钮（仅有回答时隐藏）、流式回答区（尾部裁剪 4000 字防重绘开销）、复制回答、问题输入 Edit（子类：Enter 提问/Esc 关闭）、窗口选择列表模式（≤15 行+上限说明+返回链接）、标题拖动、Captured/Begin/Delta/Done 按 generation 防串流
+  - assist.rs：ScreenState/ScreenSession 会话状态机（token 防陈旧捕获、generation 防陈旧流、pending_question 历史记录）；open=整屏捕获（光标显示器）、region=复用 selection::overlay 第二实例框选（Esc 看门狗 80ms 轮询 GetAsyncKeyState+REGION_EPOCH 失效）、窗口列表点选捕获；捕获期隐藏面板（DXGI 拿不到排除自家窗口的能力，防面板像素入镜）；ask 流程 POST /api/selection {op:"stream",action:"ask",question,text:scope,image:{base64},history}（server buildPrompt "ask" 分支+视觉协议既有能力，零 server 改动）；imageInputConfirmed 未开启→如实提示（Win 无本地 OCR，无图无法提问）；ServerReady 后 /api/selection status 刷新 preferences/hasKey（配置门控「请先完成模型设置。」）；enable off 关面板+关覆盖层
+  - main.rs：10 个 Assist* UserEvent + 第二个 selection::overlay 实例 + assist_panel/assist_overlay 全部 WindowEvent 路由（点击命中测试→Op、Esc 关闭、RedrawRequested 重绘）+ ServerReady 接线；Cargo.toml 加 Win32_Graphics_Dwm
+- 测试：cargo +13（screen.rs：排除匹配/枚举资格/遮罩裁剪换算（修正 local_masks 先转局部再剪裁的顺序 bug）/mask_rgba 逐像素/PNG 预算减半（噪声图实测）/scope 文案/快捷提问文案/窗口 display 拼接；panel.rs：hit-test 全矩形面板内不重叠/快捷按钮间距/列表行边界/tail 裁剪）＝shell 164；npm test 1061 项（1041 过/0 败/20 跳，与 2/3 基线持平）；build:ui 过；cargo check 零警告；壳 QA 冒烟（debug exe，AIR_STUDIO_SHELL_QA 8s 自动退出 exit 0，assist/ 目录创建正常，worker status=0）
+- 偏离计划/降级：①整屏/单窗捕获无法像 ScreenCaptureKit 那样从合成中剔除排除应用窗口→按位置涂黑遮罩（其后窗口一并遮盖，Mac masked() 语义）②无「附上画面」开关（Win 无本地 OCR，未附图即无内容可问；模型确认图片输入时恒附图）③面板文案固定中文（selection 面板先例；scope 标签/快捷提问跟随页面语言 zh/en）④窗口列表 ≤15 行不滚动（超出显示上限说明）⑤面板位置不持久化（Mac 定位刘海；Win 每次光标/区域邻位）⑥单窗捕获=窗口矩形区域捕获，被更高层窗口遮挡部分如实入镜（已按排除规则遮罩）
 
 ```
 ### S1 执行记录（日期）
