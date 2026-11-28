@@ -9,6 +9,7 @@ mod capture;
 mod dragconvert;
 mod hotkey;
 mod https;
+mod mycommands;
 mod pocket;
 mod power;
 mod selection;
@@ -515,6 +516,10 @@ fn main() {
     let voice = voiceinput::spawn(&data_dir, log.clone(), proxy.clone(), conflicts);
     let mut voice_hook = voiceinput::hotkeys::VoiceHook::new(voice.hook_runtime.clone());
 
+    // 我的指令: server-backed library bridge (no hooks; the smart selection
+    // panel is the Windows trigger).
+    let mycommands_handle = mycommands::spawn(log.clone(), proxy.clone());
+
     let mut tray = match tray_icon {
         Some(icon) => {
             let exe = autostart::current_exe_path().unwrap_or_default();
@@ -590,7 +595,8 @@ fn main() {
                 selection_handle.send(selection::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
                 selection_hook.start(selection_handle.sender());
                 voice_hook.start(voice.handle.sender());
-                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone()) {
+                mycommands_handle.send(mycommands::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
+                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone(), mycommands_handle.clone()) {
                     Ok(webview) => {
                         if devtools {
                             webview.open_devtools();

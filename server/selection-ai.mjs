@@ -148,8 +148,11 @@ function actionInstruction(action, language) {
 // Builds the system prompt, the final user turn and the prior conversation
 // turns for one request. `history` entries ({role:"user"|"assistant", text})
 // carry the follow-up conversation; `question` is the follow-up itself.
-export function buildPrompt({ action, text, language, history, question }) {
-  if (!SELECTION_ACTIONS.includes(action) && action !== "ask") {
+// `instruction` runs a My Commands command instead of a built-in action
+// (macOS CommandSession.prompt parity: the user_task is the saved rule).
+export function buildPrompt({ action, text, language, history, question, instruction }) {
+  const custom = typeof instruction === "string" ? instruction.trim() : "";
+  if (!custom && !SELECTION_ACTIONS.includes(action) && action !== "ask") {
     throw new SelectionAIError("未知的框选动作。", "invalidOutputFormat");
   }
   const turns = (history ?? [])
@@ -165,13 +168,19 @@ export function buildPrompt({ action, text, language, history, question }) {
     }
     return { system: INTERACTION_SYSTEM, user: `User's follow-up question: ${asked}`, turns };
   }
-  let instruction = actionInstruction(action, language);
-  if (action === "reply") {
-    instruction += `\nUse the language of the selected conversation unless the user's reply requirements specify another language. If the conversation's language is unclear, use ${language || "zh-CN"}. The translation target preference does not apply to replies.`;
+  let userTask;
+  if (custom) {
+    if (custom.length > 8000) throw new SelectionAIError("处理要求过长（最多 8,000 字）。", "invalidOutputFormat");
+    userTask = `${custom}\nPreferred answer language: ${language || "zh-CN"}. An explicit target or output language in the user's instruction takes precedence.`;
   } else {
-    instruction += `\nPreferred answer language: ${language || "zh-CN"}. An explicit target or output language in the user's instruction takes precedence.`;
+    userTask = actionInstruction(action, language);
+    if (action === "reply") {
+      userTask += `\nUse the language of the selected conversation unless the user's reply requirements specify another language. If the conversation's language is unclear, use ${language || "zh-CN"}. The translation target preference does not apply to replies.`;
+    } else {
+      userTask += `\nPreferred answer language: ${language || "zh-CN"}. An explicit target or output language in the user's instruction takes precedence.`;
+    }
   }
-  const user = JSON.stringify({ user_task: instruction, selected_content: text ?? "" });
+  const user = JSON.stringify({ user_task: userTask, selected_content: text ?? "" });
   return { system: INTERACTION_SYSTEM, user, turns };
 }
 
@@ -1051,9 +1060,51 @@ export class SelectionAI {
     return { ok: true, message: "连接成功。" };
   }
 
+  // One-shot run of a saved instruction over sample text (MySelectionCommands
+  // "try" parity): the settings page shows the outcome without a native panel.
+  async tryCommand(instruction, sample) {
+    await this.load();
+    const configuration = this.configurationWithKey();
+    if (!configuration.model.trim()) throw new SelectionAIError("请选择或填写有效的模型 ID。", "missingModel");
+    const rule = String(instruction ?? "").trim();
+    if (!rule.length || rule.length > 8000) throw new SelectionAIError("请填写名称（最多 80 字）和处理要求（最多 8,000 字）。", "invalidCommand");
+    const source = String(sample ?? "").trim();
+    if (!source.length) throw new SelectionAIError("请先选中或粘贴要处理的文字。", "emptyText");
+    if (Buffer.byteLength(source, "utf8") > 100 * 1024) throw new SelectionAIError("请缩短选区文字（最多 100 KB）。", "textTooLarge");
+    const prompt = buildPrompt({ action: "cmd", text: source, language: "zh-CN", instruction: rule });
+    const { url, headers, body } = buildRequestBody({
+      configuration,
+      system: prompt.system,
+      user: prompt.user,
+      stream: false,
+    });
+    let response;
+    try {
+      response = await this.fetch(url, {
+        method: "POST",
+        headers,
+        body,
+        signal: AbortSignal.timeout(LIMITS.requestTimeoutMs),
+        redirect: "error",
+      });
+    } catch (error) {
+      throw networkError(error);
+    }
+    validateStatus(response.status);
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > LIMITS.maximumResponseBytes) {
+      throw new SelectionAIError("回答超过本地 2 MiB 上限。", "responseTooLarge");
+    }
+    const result = parseResponse(text, configuration);
+    if (!result.trim().length) throw new SelectionAIError("模型没有返回有效内容。", "invalidOutputFormat");
+    return result;
+  }
+
   // Streams one AI request to the shell as normalized SSE events:
   //   data: {"type":"delta","text":"…"} … {"type":"done","text":"…"} / {"type":"error","message":"…"}
-  async stream(value, res) {
+  // `helpers.resolveCommand(id)` resolves a My Commands "cmd:<id>" action to
+  // its saved instruction (the library lives one module up in main).
+  async stream(value, res, helpers = {}) {
     await this.load();
     if (typeof res?.writeHead !== "function") throw new SelectionAIError("stream 需要原始响应对象。", "invalidOutputFormat");
     const send = payload => {
@@ -1077,7 +1128,12 @@ export class SelectionAI {
     try {
       configuration = this.configurationWithKey();
       if (!configuration.model.trim()) throw new SelectionAIError("请选择或填写有效的模型 ID。", "missingModel");
-      const prompt = buildPrompt({ action, text, language, history, question });
+      let instruction;
+      if (typeof action === "string" && action.startsWith("cmd:")) {
+        instruction = await helpers.resolveCommand?.(action.slice(4));
+        if (!instruction) throw new SelectionAIError("这条指令已移除。", "missingCommand");
+      }
+      const prompt = buildPrompt({ action, text, language, history, question, instruction });
       request = buildRequestBody({ configuration, system: prompt.system, user: prompt.user, image, stream: true });
       request.body = JSON.stringify(adaptHistory(JSON.parse(request.body), prompt.turns, configuration.apiProtocol));
     } catch (error) {

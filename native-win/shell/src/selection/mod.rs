@@ -61,6 +61,10 @@ pub struct SelectionCore {
     pub last_png_base64: Option<String>,
     pub status: String,
     pub issue: String,
+    /// 我的指令 commands for the wheel (id, display name), refreshed with the
+    /// server preferences; only offered while the feature is enabled.
+    pub commands: Vec<(String, String)>,
+    pub commands_enabled: bool,
 }
 
 impl SelectionCore {
@@ -86,6 +90,8 @@ impl SelectionCore {
             last_png_base64: None,
             status: String::new(),
             issue: String::new(),
+            commands: Vec::new(),
+            commands_enabled: false,
         }
     }
 
@@ -120,7 +126,30 @@ impl SelectionCore {
             .get("enabledActions")
             .and_then(Value::as_array)
             .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<String>>());
-        enabled_actions(saved.as_ref(), &self.preference_str("defaultAction"))
+        let mut actions = enabled_actions(saved.as_ref(), &self.preference_str("defaultAction"));
+        // 我的指令 commands join the wheel after the built-in actions when
+        // the feature is enabled (server-side ordering already applies the
+        // pinned-first order).
+        if self.commands_enabled {
+            for (id, _) in &self.commands {
+                actions.push(format!("cmd:{id}"));
+            }
+        }
+        actions
+    }
+
+    /// Display label for the panel header: command names for 我的指令 wheel
+    /// entries, the static table otherwise.
+    fn action_display(&self, action: &str) -> String {
+        if let Some(id) = action.strip_prefix("cmd:") {
+            return self
+                .commands
+                .iter()
+                .find(|(command_id, _)| command_id == id)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| "指令".to_string());
+        }
+        action_label(action).to_string()
     }
 
     fn default_action(&self) -> String {
@@ -583,6 +612,26 @@ fn refresh_server_state(core: &SharedCore) {
             guard.has_key = result.get("hasKey").and_then(Value::as_bool).unwrap_or(false);
             guard.server_issue = result.get("issue").and_then(Value::as_str).unwrap_or_default().to_owned();
         }
+        // 我的指令 wheel entries ride the same refresh (failure keeps the
+        // previous list; an empty enabled list simply offers no commands).
+        if let Ok(result) = server_call(&base, &token, &json!({ "op": "myCommands", "operation": "status" }), Duration::from_secs(15)) {
+            let mut guard = core.lock().unwrap();
+            guard.commands_enabled = result.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            guard.commands = result
+                .get("commands")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            let id = item.get("id").and_then(Value::as_str)?.to_owned();
+                            let name = item.get("name").and_then(Value::as_str)?.to_owned();
+                            Some((id, name))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
     });
 }
 
@@ -673,12 +722,13 @@ fn panel_position_for(rect: (i32, i32, i32, i32)) -> (i32, i32) {
 /// current window position (action switches and follow-ups).
 fn begin_panel_request(guard: &mut SelectionCore, proxy: &EventLoopProxy<UserEvent>, generation: u64, position: (i32, i32)) {
     let action = guard.session.as_ref().map(|session| session.action.clone()).unwrap_or_default();
+    let display = guard.action_display(&action);
     let _ = proxy.send_event(UserEvent::SelectionPanel {
         show: true,
         x: position.0,
         y: position.1,
         generation,
-        action: action_label(&action).to_string(),
+        action: display,
     });
 }
 

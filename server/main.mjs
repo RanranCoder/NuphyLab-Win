@@ -16,6 +16,7 @@ import { readFile, stat, mkdir, writeFile, rename } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { Store, validateColors, validateAnimation, validateSettings } from "./storage.mjs";
 import { SelectionAI } from "./selection-ai.mjs";
+import { MyCommands } from "./my-commands.mjs";
 import { Hardware,hasUnownedFunctionKeyHistory } from "./hardware.mjs";
 import {ConnectionRecovery} from './connection-recovery.mjs';
 import {AirConnectionWake} from './connection-wake.mjs';
@@ -59,6 +60,9 @@ const store = await new Store(dataDir).load();
 // Smart Selection (智能框选) AI service: preferences + API keys live server-side
 // (keys never reach the WebView); /api/selection routes mounted below.
 const selectionAI = new SelectionAI(dataDir);
+// 我的指令 library: selection-commands.json next to selection-ai.json; the
+// selection panel wheel and the settings page both go through /api/selection.
+const myCommands = new MyCommands(dataDir);
 const hostLanguage = process.env.AIR_STUDIO_SYSTEM_LANGUAGE;
 const systemInterfaceLanguage = ["en", "zh-CN"].includes(hostLanguage) ? hostLanguage :
   (new Intl.DateTimeFormat().resolvedOptions().locale.startsWith("zh") ? "zh-CN" : "en");
@@ -2350,8 +2354,19 @@ const server = http.createServer(async (req, res) => {
           throw new Error("数据不是有效的 JSON");
         }
         if (value?.op === "stream") {
-          await selectionAI.stream(value, res);
+          await selectionAI.stream(value, res, { resolveCommand: id => myCommands.resolve(id) });
           return;
+        }
+        if (value?.op === "myCommands") {
+          // 我的指令 bridge: library CRUD + status; "try" runs the saved rule
+          // over the sample text through the selection model configuration.
+          const language = value?.language === "en" ? "en" : "zh";
+          if (value?.operation === "try") {
+            const text = await selectionAI.tryCommand(value?.instruction, value?.sample);
+            return json(res, 200, { ok: true, result: { text } });
+          }
+          const result = await myCommands.handle(value?.operation, value, { language });
+          return json(res, 200, { ok: true, result });
         }
         const result = await selectionAI.handle(value?.op, value);
         return json(res, 200, { ok: true, result });

@@ -174,7 +174,7 @@ fn reply_error(slot: &Rc<RefCell<Option<WebView>>>, id: i64, message: &str) {
 /// but their native implementations land with S7–S8. Rejecting the promise
 /// (instead of leaving it pending or absent) keeps every panel on its error
 /// path, which the UI already renders.
-const PENDING_BRIDGES: [&str; 8] = [
+const PENDING_BRIDGES: [&str; 7] = [
     "dockScenes",
     "voiceControl",
     "colorPicker",
@@ -182,7 +182,6 @@ const PENDING_BRIDGES: [&str; 8] = [
     "desktopTools",
     "assistTools",
     "screenReplay",
-    "mySelectionCommands",
 ];
 
 /// Builds the `__airReply` script for the typingSounds bridge: a resolved
@@ -291,6 +290,7 @@ pub fn build(
     selection: crate::selection::SelectionHandle,
     updater: crate::updater::UpdaterHandle,
     voice: crate::voiceinput::VoiceHandle,
+    mycommands: crate::mycommands::MyCommandsHandle,
 ) -> Result<WebView, wry::Error> {
     let navigation_log = log.clone();
     let ipc_hotkeys = hotkeys.clone();
@@ -303,6 +303,7 @@ pub fn build(
     let ipc_selection = selection;
     let ipc_updater = updater;
     let ipc_voice = voice;
+    let ipc_mycommands = mycommands;
     let download_log = log.clone();
     WebViewBuilder::new()
         .with_url(url.to_string())
@@ -350,6 +351,12 @@ pub fn build(
                     // snapshot via the same BridgeReply chain; the pushed
                     // `nuphylab:voice-input-state` events ride CustomEvent.
                     ipc_voice.send(crate::voiceinput::Op::Ipc { id, values: payload });
+                }
+                "mySelectionCommands" => {
+                    // 我的指令: library CRUD forwards to /api/selection on the
+                    // mycommands worker; the Status gains the Windows trigger
+                    // note (macOS standalone shortcut has no Windows equivalent).
+                    ipc_mycommands.send(crate::mycommands::Op::Ipc { id, values: payload });
                 }
                 bridge if PENDING_BRIDGES.contains(&bridge) => {
                     // Placeholder rejections for the 1.2.59 panels whose native
