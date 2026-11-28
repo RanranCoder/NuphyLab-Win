@@ -28,10 +28,12 @@ for(const [name,start] of Object.entries(modes)) test(`Codex preserves ordinary 
   if(name==='drawing')assert.deepEqual(state.colors.slice(13),drawing.slice(13));
   if(!ordinary){assert(state.colors.slice(13).every(c=>c==='#000000'));}
   // Side ownership 1.2.59: Codex ownership mutes the leased strip while it
-  // renders an overlay; an editor-owned static/animation work keeps it.
+  // renders an overlay; an editor-owned static/animation work keeps it. The
+  // strip decision lands on the frame loop after the command replies, so wait
+  // for the settled value instead of racing the first state snapshot.
   const editorKeepsStrip = name==='drawing' || name==='animation';
-  assert.ok(state.device.state[10] === (editorKeepsStrip ? 65 : 0),
-    editorKeepsStrip ? 'the editor work keeps its side strip' : 'Codex ownership mutes the side strip');
+  await until(s.state, v=>v.device.state[10]===(editorKeepsStrip ? 65 : 0),
+    editorKeepsStrip ? 'the editor work keeps its side strip' : 'Codex ownership mutes the side strip', 4000);
   // An internal content stop clears the background/capture but keeps the AI
   // mode. Stale packets from that stopped source cannot take its lights back.
   await s.command({op:'stop'});

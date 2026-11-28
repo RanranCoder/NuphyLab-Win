@@ -452,8 +452,24 @@ export class FirmwareChecker extends RealChecker {
     });
   });
   const url = await ready;
+  // A busy full run can briefly refuse connections that the ready line already
+  // announced (graceful teardown of the previous fixture, listener churn on
+  // Windows). Retry connection-level failures only; HTTP errors stay business
+  // data and the abort timeout keeps its own semantics.
+  const fetchService = async (path, init, attempt = 0) => {
+    try {
+      return await fetch(new URL(path, url), init);
+    } catch (error) {
+      const code = error?.cause?.code;
+      if (attempt < 3 && ["ECONNREFUSED", "ECONNRESET", "EPIPE"].includes(code)) {
+        await delay(100);
+        return fetchService(path, init, attempt + 1);
+      }
+      throw error;
+    }
+  };
   const post = async (body) => {
-    const response = await fetch(new URL("/api/command", url), {
+    const response = await fetchService("/api/command", {
       method: "POST",
       headers: { "X-Air-Token": token, "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -502,7 +518,7 @@ export class FirmwareChecker extends RealChecker {
     return command(packet);
   };
   const state = async () => {
-    const response = await fetch(new URL("/api/state", url), {
+    const response = await fetchService("/api/state", {
       headers: { "X-Air-Token": token },
       signal: AbortSignal.timeout(5000),
     });
