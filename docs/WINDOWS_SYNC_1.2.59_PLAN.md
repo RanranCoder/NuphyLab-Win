@@ -1,0 +1,185 @@
+# Windows 同步 Mac 端 v1.2.59 移植计划
+
+- 基线：Win 当前 = Mac v1.2.47（B1–B8 全量同步完成，main 99a80e2 + v1.0.12 已发布）
+- 目标：Mac `bohu8264/NuPhyLab-next` **v1.2.59**（main 52c6c5d，2026-11-28 fetch）
+- 参考：docs/WINDOWS_SYNC_1.2.47_PLAN.md（批次方法沿用）；Mac 参考仓库 d:\MyApp\_mac_ref（已 fetch，v1.2.59 worktree 在 d:\MyApp\_mac_ref_259）
+- 另：远端 `wqj_dev` 分支是他人的 Tauri Windows 移植（基于 1.2.54），仅作参考不合并
+
+## 一、差异总量（v1.2.47 → v1.2.59）
+
+315 个文件，+28799 / -1110，共 12 个版本（每个 Release 提交打包全部变更）：
+
+| 层 | 规模 | 说明 |
+|---|---|---|
+| shared | +~900 行 | 11 修改 + 5 新增（agent-cohort / holiday-lighting / silhouette-lighting / key-buddy-kick75.svg） |
+| server | +~550 行 | 11 修改 + sidebar-runtime.mjs 新增 |
+| ui | +2125 / -132（60 文件） | 22 新增（11 tsx + 8 css + 2 ts）+ 26 修改 |
+| native（Swift） | +14801 / -239（77 文件） | 6 个新模块 + 大量增强；Win 端需 Rust 重写，非直拷 |
+| tests/qa | +9042 行 | ~40 个 mjs 测试修改、10 个新增；Swift 测试不移植 |
+
+### 版本功能一览
+
+| 版本 | 内容 | Win 归属批次 |
+|---|---|---|
+| 1.2.48 | 语音输入（录音→云端转写→AI 整理→插入输入框；OpenAI/DeepSeek/阿里云/自定义；个人词库） | S6 |
+| 1.2.49 | 语音输入鼠标侧键、智能框选冲突提示、失败自动复制、功能移除语义 | S6 |
+| 1.2.50 | **Air75 V3 USB 侧灯状态模式**（任务跟踪灯）、固件 2.0.0.7 支持、Dock 场景 | S5 / S4 / 降级 |
+| 1.2.51 | 语音控制（本机转写 + 模型理解指令；控制侧栏/页面/亮度/音量） | S7b（转写降级云端 ASR） |
+| 1.2.52 | 取色器（屏幕取色复制 HEX；单键/组合键/鼠标侧键） | S7b |
+| 1.2.53 | 「刚刚怎么了」Instant Replay（15 秒环形缓冲 → MP4） | S7b（已确认 DXGI+MF 完整实现） |
+| 1.2.54 | 圣诞 6 预设、Bad Apple 30 帧动画、3 预设退役、编辑器同步显示（editorId）、画笔默认 | S1/S3 |
+| 1.2.55 | 我的指令（选中文字跑已保存指令）、AI 屏幕感知、智能剪贴板、响应式设置 | S7 |
+| 1.2.56 | 键盘口袋磁盘占用显示、ZIP 复用、过期传输清理 | S8 |
+| 1.2.57 | 桌面临时暂存台（拖到刘海收集素材、自动收集、清空确认） | S8（Win 重设计） |
+| 1.2.58 | 首次启动跟随系统语言（system/en/zh-CN） | S9 |
+| 1.2.59 | 默认侧栏 [studio,key-buddy,codex,library]、键盘搭子桌面猫（KICK75，vision 生成外观） | S8 |
+
+## 二、批次划分
+
+依赖顺序：S1 → S2 → S3 是地基（纯 .mjs/TS 可合并验证）；S4/S5 深入 HIDBridge 协议；S6–S8 是新功能 Win 原生实现（每批独立可发布）；S9 收尾。
+
+### S1 shared 层（地基批，无新 UI 入口）——规模：小-中（~900 行 + 8 测试文件）
+- 拷贝新增：agent-cohort.mjs/.d.mts、holiday-lighting.mjs、silhouette-lighting.mjs、key-buddy-kick75.svg
+- 合并修改：sidebar-features.mjs/.d.mts（8 个新 FeatureId + 新默认 DEFAULT_SIDEBAR_FEATURES=['studio','key-buddy','codex','library'] + deactivateHiddenFeatures）、keyboard-models.mjs/.d.mts（qualifiedFirmware→2.0.0.7，新增 qualifiedFirmwares 数组）、presets.mjs（圣诞 6 预设 + Bad Apple + 移除 comet/rain/scan + heart #DC1210 + starlight #DC9B1F）、preset-names.mjs（退役预设保留标题 + Bad Apple 旧名映射）、layout.mjs（heart(color) 参数化）、i18n.mjs（+37 key）、selection-messages.json、firmware-onboarding.mjs/.d.mts
+- **教训执行**：i18n 合并锚点用 `indexOf('\n};')`；合并后立即 `import()` 冒烟；Win 独有 key 不得丢失（对照当前文件）
+- 测试：presets、agent-cohort(新)、sidebar-features、i18n-english、interface-language(新)、artwork-color-wheel、multi-layout、retired-appearance-storage —— 全部用 Mac 版文件（断言新基线，批内自洽）
+- 验收：npm test 全绿 + UI 构建过。注意：shared 新默认含 key-buddy 但 UI 尚未接线 → Win 的 FeatureCenter 渲染由 S3 补齐，S1 阶段 UI 测试按现状通过即可（不引入 UI 改动）
+
+### S2 server 层（Mac 基座 + Win 适配合并）——规模：中（~550 行 + 15 测试文件；main.mjs 高风险）
+- AgentCohort 接线：codex.mjs（aggregate 观察 2000 行上限/scope evidence/confirmedMissing/explicitSuccess/invalidEvents/settled）、claude-code.mjs（cohort + spoolComplete）、codex-event-tail.mjs（settled/invalidEvents/isValidLine/onGap）、codex-shortcuts.mjs（PhysicalPressGate.seen）
+- codex-writers.mjs：Mac 加固合并，**保留 Win32 短路 return null**（现有适配）
+- firmware.mjs：VERIFIED 2.0.0.7、FIRMWARE_URL drive.nuphy.io 修正、manifest releaseNotes 解析 + pairedReceiverUpdate、qualifiedVersions
+- hardware.mjs：error.hardwareOperation 标记、armConnectionWake expectedProfile + board-sleep-lease 失败恢复链、restore() verifiedRestorationScopes + sideRecoveryPending/lightingRecoveryPending
+- connection-wake.mjs：ticket.profile
+- storage.mjs：defaultSettings language:"system"、codexLightZone/claudeLightZone、codex/claudeCommandKeysEnabled、restoreSidebarFeatures（keyboard-click 移除）、deactivateHiddenFeatures、pendingFeatureOffCommit、sidebar 文件与库文件分离提交
+- sidebar-migration.mjs（dock-scenes/voice-input 证据检测 + 新默认合并）+ 新增 sidebar-runtime.mjs（assertNativeFeaturesOffBeforeAdding）
+- **main.mjs（最大合并 ~466 行）**：syncAgentSide/sideSnapshot/sidePauseReason/releaseAgentSide/updateSide(agent)、wakeFailureBarriers、agentOffOutputPending、interfaceSettings + AIR_STUDIO_SYSTEM_LANGUAGE、command() sidebarFeatures 清理分支 + editorId（preview/play/triggerArm/endEditorLighting）+ 功能中心 gate、codexGesture duplicate-press、activeAgentBindings/bindingScope、keyRecoveryInProgress、`<html>` lang 替换。**保留全部 Win 适配**（IS_WIN 9 处、STDIN_EXIT、screen 门控、watchNativeParent、APPDATA runtime.json 原子写）
+- 测试：agent-side-service(新)、agent-cohort(已在 S1)、codex-first-snapshot/scope-epoch/scope-evidence/scope-recovery/writer-identity(新)、codex、codex-whole、hardware、connection-wake-service、firmware、key-recovery-service、trigger、bluetooth-input、native-updater、update-notices、settings-about-updates
+- 验收：npm test 全绿；`server` 冒烟启动
+
+### S3 UI 层（直拷 + 接线）——规模：中（60 文件 +2125 行；桥 shim 已就绪故风险低于预期）
+- 新增 22 文件：AgentSideLighting、AssistSettings、ColorPicker、DesktopToolsSettings、DockScenes、FirmwareManagement、KeyBuddySettings、MySelectionCommands、ScreenReplay、VoiceControl、VoiceInput（tsx）+ 对应 css + useAgentPreviewFit.ts + voice-control-actions.ts
+- 修改接线：App.tsx（8 个新 Page + navigate 分发）、FeatureCenter.tsx（9 个新功能卡片）、Settings.tsx（语言"跟随系统"、外观）、AgentLighting/AgentDashboard/AgentTabs（agentLightZone 侧灯分支）、Studio/Library/UnifiedLibrary（editorId 同步、新预设、退役预设）、FirmwareStatus（releaseNotes/接收器提示）、Device/Keyboard/GamePanel/AudioPanel/KeyboardPocketLab/SelectionLab/DragConvertLab/TypingSounds/StartupGuide/UpdatePreferences/primitives/types/i18n.ts/presets.ts/index.html
+- **桥适配（重要修正）**：Win 壳 webview.rs 已实现 `window.webkit.messageHandlers` 兼容 shim（L18-50，Promise 形态 `__airReply(id, ok, value, errorText)`），现有 handlers：audioControl/codexKeys/typingSounds/keyboardPocket/dragConvert/selectionLab/appUpdate → **UI 代码中的 `window.webkit.messageHandlers.*` 调用原样保留，不改 UI**；只需在 webview.rs L49 handlers 表 + L289 match 分发注册新名字：voiceInput、voiceControl、colorPicker、keyBuddy、desktopTools、assistTools、screenReplay、mySelectionCommands、dockScenes（对应 Mac AppHost.swift L735-752 消息名）；S3 阶段未实现的 op 先返回 promise rejection 占位（错误文案用 Mac 中文原文），S6–S8 逐批补真实现
+- 测试：voice-input-ui(新+fixture)、agent-mode-ui、agent-audio-workspace、lighting-preferences-ui、library-cross-preview、library-direct-play、first-run、device-onboarding、music-host、typing-sounds-ui、typing-cross、official-driver-url
+- 验收：npm test 全绿 + `tsc`/UI 构建过
+
+### S4 固件 2.0.0.7 适配（HIDBridge）——规模：小-中（静态比对为主）
+- keyboard-models qualifiedFirmwares 已在 S1 → 检查 HIDBridge protocol/ops 对 2.0.0.7 的能力协商（B5 多键盘协议基础）；sideWholeZone capability 上报
+- 静态比对清单：Mac native/HIDBridge.swift（+此版修改）中 2.0.0.7 相关分支 vs Win hidbridge protocol.rs/ops.rs/device.rs；docs/RELEASE_1.2.50.md 的"USB 灯控与功能键"章节
+- F4 临时键位升级确认恢复：previewFunctionKeyRecovery/confirmFunctionKeyRecovery 的 keyRecoveryInProgress 加固（S2 main.mjs 已含）→ HIDBridge ops 对应 op 校验
+- 固件 releaseNotes 透传（S2 firmware.mjs 已含）→ Device/FirmwareManagement UI（S3 已含）
+- 测试：cargo test + self-test；tests/firmware、firmware-onboarding、official-driver-url
+- 风险：本机无键盘，2.0.0.7 协议差异只能静态比对 Mac HIDBridge.swift + docs/RELEASE_1.2.50.md，真机项列入阶段 B 验收清单
+
+### S5 侧灯状态模式（Air75 V3 USB 侧灯）——规模：中（HIDBridge journal 扩展）
+- server 侧（S2 已合）：syncAgentSide 租约/恢复链
+- HIDBridge（Rust）：`side` op 扩展（agent 模式参数、expectedProfile、restore 语义）、board-sleep-lease 与 side 恢复 journal（Mac: HIDBridge.swift + restore nested sleepRestoration 对应）
+- 行为：侧灯跟踪 AgentCohort 状态（五色 AGENT_COHORT_COLORS）、侧灯模式释放任务键仅保留命令键（bindingScope）、侧灯与游戏/触发/音频/配额灯的互斥（muteGameSide/quotaSide 抑制）
+- 测试：cargo test（cohort 逻辑在 shared 已被 mjs 测试覆盖；HIDBridge 侧重 journal/restore 校验）+ self-test
+- 验收：无键盘环境以 self-test + npm test agent-side-service 全绿为准，真机项记录到 RELEASE_QA
+
+### S6 语音输入（voice-input，Win 原生批）——规模：大（Rust 新模块，录音+网络 API+状态机）
+- Mac 参考：native/voice-input 17 文件 3761 行 Swift（AVAudioEngine 录音、VoiceAPI multipart 上传、流式 ASR、VoiceInsertion 文本插入）
+- Win 设计：壳 Rust 模块 `voiceinput/`
+  - 录音：cpal/WASAPI 采集 WAV（16k/单声道）；流式转写降级为整段文件转写（Mac 支持两种，Win 先做文件转写）
+  - 转写 API：VoiceAPI 的 provider 协议（OpenAI 兼容 multipart / DeepSeek / 阿里云百炼 / SiliconFlow）在**壳内 reqwest 实现**或下沉 server node（建议：credentialScope 隔离沿用 selection-ai 模式，密钥不落明文 settings）
+  - 文字整理：复用已配置「模型与 API」服务（server 端 selection-ai 的 AIRequestBuilder 扩展 prompt）
+  - 插入：SendInput 粘贴（pocket 已有）+ 失败自动复制（1.2.49 行为）
+  - 触发：快捷键（LL 钩子 hotkey.rs 已有）+ 鼠标侧键（selection/dragconvert 钩子经验）；与智能框选侧键冲突检测
+  - 数据：voice-input/enabled、voice-input/settings.json、个人词库；assets/voice-input（cleanup-prompt.txt、service-presets.json）拷贝
+  - 麦克风选择：WASAPI 枚举
+- UI：VoiceInput.tsx + 词库面板（S3 已直拷，本批接桥）
+- sidebar-runtime 断言：移除 voice-input 时先确认 enabled=false 落盘
+- 测试：voice-input-ui、helpers/voice-input-fixture、connection-wake-service；cargo test（录音/状态机单测）
+
+### S7 框选系增强：我的指令 + 智能剪贴板 + 屏幕感知 + 取色器 + 语音控制 + 回放——规模：大（S7a 中 + S7b 大，回放含 MF 编码为全新技术点）
+按依赖拆两步提交：S7a 框选增强（server+UI 先行）、S7b Win 原生。
+
+- **S7a 我的指令（my-commands，962 行 Swift + server/UI）**：选中文字跑已保存指令、核对原文/追问/复制。Win：selection-ai.mjs 扩展指令库存储（my-commands 目录）+ selection 浮窗动作扩展（滚轮切动作已有）+ shared/selection-messages.json 新文案（S1 已合）；MySelectionCommands.tsx 接线
+- **S7a 智能剪贴板（assist ClipSearch/AssistHistory/ClipboardArchive）**：剪贴板本地历史搜索/收藏/复制保窗/交给模型处理。Win：壳监听 clipboard 更新（pocket clipboard.rs 经验）+ 历史存储 + AssistSettings.tsx 面板；Mac 专属富文本归档格式按 Win 剪贴板四格式（pocket zip.rs 经验）
+- **S7a 屏幕感知（AssistScreenCapture）**：文字/语音提问"鼠标所在显示器可见窗口/单窗口/框选区域"。Win：DXGI capture（selection 已有 capture_region_png）+ 窗口枚举（win.rs）+ selection-ai 视觉协议
+- **S7b 取色器（LabColorPicker 216 行 + ColorPickerNotice）**：DXGI 全屏取样 + 置顶放大镜小窗（tao/GDI）+ HEX 复制 + 屏幕顶部结果提示；快捷键注册（hotkey.rs）含鼠标侧键
+- **S7b 语音控制（LabVoiceControl 295 行）降级方案**：Mac 用 SFSpeechRecognizer 本机转写；Win 无等价本机 API（Windows.Media.SpeechRecognition 中文可用但需 WinRT，质量有限）→ **降级：指令转写复用 S6 的云端 ASR 通道**；指令解析在 UI voice-control-actions.ts（298 行，纯 TS 可直拷）+ server 模型理解；控制目标：侧栏功能增删/开关/页面切换/亮度音量（音量走壳端点）
+- **S7b Instant Replay（replay 462 行）**：Mac 用 ScreenCaptureKit；**Win 已决策：DXGI Desktop Duplication 环形缓冲（内存帧队列 15s）+ Media Foundation 编码 MP4**（Rust windows crate，Sink Writer H.264；不依赖 ffmpeg）。保存到 `视频\NuPhy Lab\Replays`；锁屏/关闭清空未保存缓冲
+- 测试：agent-side-service、check-selection-host（Win 适配）、native-hotkeys；cargo test
+
+### S8 Pocket 增强 + 桌面临时暂存台 + 键盘搭子——规模：大（暂存台/KeyBuddy 均为 Win 重设计）
+- **Pocket 磁盘管理（1.2.56）**：PocketTransferReferences.swift 对应 → 壳 pocket 模块扩展（ZIP 复用指纹、占用统计、启动/唤醒/每小时清理；槽位/Undo/剪贴板历史引用保留）；KeyboardPocketLab.tsx 显示占用（S3 已拷）
+- **桌面临时暂存台（DesktopShelf，workspace-tools 约 2900 行中的主力）**：Mac 拖到刘海收纳。Win 重设计：**屏幕边缘热区拖放**（dragconvert IDropTarget 经验）+ 多选拖出/本地批处理（dragconvert engine 13 动作复用）/交 AI（selection-ai）；自动收集开关（来源目录/目标台/文件类型监视）；清空确认含 Esc 恢复；Mac qa/desktop-tools fixture 不移植
+- **键盘搭子 KeyBuddy**：桌面猫在 KICK75 上敲键/伸爪够鼠标。Win：独立透明置顶 wry 窗口加载 key-buddy-kick75.svg（S1 已拷）+ CSS 动画（key-buddy.css S3 已拷）；LL 钩子键盘/鼠标事件经桥驱动；5 只内置猫 + vision 模型从照片生成外观（selection-ai 视觉协议）；KeyBuddySettings.tsx 接线
+- 测试：pocket ControllerTests/FolderTransferTests 对应 cargo 测试扩展 + npm（check-pocket-folder-transfer Win 适配）
+
+### S9 语言跟随系统 + 侧栏默认 + 收尾发布——规模：小-中
+- **语言**：settings.language="system"（S2 storage 已含）→ 壳 worker.rs 传 AIR_STUDIO_SYSTEM_LANGUAGE（宿主 UI 语言：Win 用 `GetUserDefaultUILanguage` 映射 en/zh-CN）→ server interfaceSettings + UI 跟随；interface-language、i18n-english、first-run 测试
+- **默认侧栏**：Win 侧默认列表 = Mac 顺序去掉未实现项（如 dock-scenes、未启用批次的 key-buddy）——shared 层 DEFAULT_SIDEBAR_FEATURES 在 Win 侧过一层 Win 过滤（避免引用未实现功能导致空面板）；升级保留用户已保存侧栏
+- **dock-scenes 决策落地**：不移植（macOS Dock 专属 API；Windows 任务栏 pin 管理无公开稳定 API）→ FeatureCenter 不显示卡片、id 保留在 FEATURE_IDS 仅供校验兼容
+- 版本号决策：**已确认对齐 Mac 版本 → 1.2.59**（package.json / shell Cargo.toml / signing.json 三处一致）。**updater 兼容性核对**：1.0.12 → 1.2.59 为数值上升，Ed25519 feed 状态机与 Inno 静默升级路径按现有 qa-updater-win 用例回归
+- 打包：prepare-appcast-win 签名链照旧；release notes 取 updates/release-notes/1.2.48–59.json 摘要重写为 Win 版说明（只含已实现项，如实标注降级/未移植）
+- 全量验收：npm test 全绿（目标 ≥950 项）、cargo test 全绿、self-test、UI 构建、release/win 便携 zip + setup.exe
+- 文档：docs/RELEASE_QA 清单新增侧灯/固件 2.0.0.7/语音输入真机项；收尾清理 d:\MyApp\_mac_ref_259 worktree（git worktree remove）
+
+## 三、平台适配总原则
+1. Mac 基座优先：server/shared/UI 直拷或按 diff 合并，Win 适配全部用显式标记保留（IS_WIN / process.platform / 注释锚点），合并后 `git diff` 规范化换行再比对
+2. Swift native → Rust 壳重写：行为语义对齐（含错误文案 i18n key 复用 Mac 中文文案），协议/文件格式（*.json、enabled 文件）与 Mac 保持一致以便共享存储布局
+3. 每个 native 功能有对应 `sidebar-features.json` 开关 + sidebar-runtime 的"先关后加"断言（防崩溃后开关漂移）
+4. 本机无键盘：所有硬件相关验证以 self-test + npm test + Mac 文档静态比对为准，真机项集中记录到阶段 B RELEASE_QA
+5. 降级必须如实标注（UI 文案 + release notes），不伪装
+
+## 三A、统一验证命令（每批收尾执行）
+```
+npm test                                   # node --test --test-concurrency=1 tests/*.test.mjs（保持并发=1）
+npm run build:ui                           # UI 构建过（S1/S3 后必须）
+cd native-win && node ../scripts/cargo-win.mjs test && cd ..   # cargo test（必须在 native-win 目录下跑——已知教训）
+node native-win/hidbridge 产出的 self-test  # hidbridge --self-test（S4/S5 后）
+node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前）
+```
+- 提交规范：`S1: sync shared layer from Mac 1.2.59` 式单行主题 + 正文列关键点；每批独立提交可回滚
+- 测试文件策略：S1/S2/S3 直接采用 Mac 版测试文件（断言与新基线一致，批内自洽）；Win 独有行为（STDIN_EXIT、screen 门控等）在现有 Win 测试中保留
+
+## 四、明确不移植 / 降级清单（决策点）
+| 项 | Mac 实现 | Win 决策 |
+|---|---|---|
+| Dock 场景 | NSWorkspace Dock pinned apps | **不移植**（S9 隐藏入口） |
+| 语音控制本机转写 | SFSpeechRecognizer | 降级云端 ASR（复用 S6 通道） |
+| Instant Replay MP4 | ScreenCaptureKit + 编码 | **已决策：DXGI 环形缓冲 + Media Foundation 完整实现**（S7b 含视频编码，预算充足工作量） |
+| 刘海拖放/刘海 UI（VoiceNotch/SelectionNotch 新增部分） | 刘海 | Win 屏幕边缘热区/浮窗替代 |
+| 取色放大镜 | Mac 放大镜 | tao/GDI 小窗重实现 |
+| qa/desktop-tools（Mac QA fixture） | Swift/python fixture | 不移植，cargo/npm 测试替代 |
+| KeyBuddy 鼠标跟随细节 | AppKit | wry 透明窗 + CSS 动画重实现 |
+
+## 五、风险与教训清单（执行时逐条核对）
+1. main.mjs 合并是最大风险（Mac +466 行 × Win 9 处适配标记）：先 diff 规范化换行，逐 hunk 手工合并，禁止整文件覆盖
+2. i18n.mjs 合并锚点 `indexOf('\n};')`；合并后 import() 冒烟；Win 独有 key 清点
+3. storage.mjs sidebar 文件与 library 提交顺序变化 + pendingFeatureOffCommit：关注 Win storage 测试（sidebar-features.test.mjs）时序断言
+4. codex-writers 保留 win32 短路；codex-writer-identity 测试在 Win 可能整文件 skip（对齐现有平台跳过模式）
+5. qualifiedFirmwares 数组让 firmware.test.mjs 断言变化（2.0.0.7 + 1.0.23.6 双合格）
+6. DEFAULT_SIDEBAR_FEATURES 引用 key-buddy：S1 已用 Mac 版测试自洽；风险集中在 S3——App/FeatureCenter 直拷后 UI 测试断言 9 个新卡片，此时壳占位 op 已注册即可通过；若 S3 提交前有 UI 测试失败，核对是渲染断言还是桥缺失
+7. 新增 op（endEditorLighting、side agent 参数等）在壳 __airReply 转发表登记；connection-wake profile 字段需 HIDBridge 状态上报一致
+8. npm test 时序敏感：package.json test-concurrency=1 保持
+9. 每批提交独立可回滚；提交信息按 B 批次惯例
+
+## 六、进度跟踪
+
+| 批次 | 内容 | 状态 | 提交 | 备注 |
+|---|---|---|---|---|
+| S1 | shared 层 + 新预设/Bad Apple | 未开始 | | |
+| S2 | server 层（cohort/侧灯租约/语言/侧栏清理） | 未开始 | | main.mjs 高风险 |
+| S3 | UI 层 22 新 + 接线 | 未开始 | | 桥适配 |
+| S4 | 固件 2.0.0.7（HIDBridge） | 未开始 | | 静态比对为主 |
+| S5 | 侧灯状态模式（HIDBridge journal） | 未开始 | | |
+| S6 | 语音输入 Win 原生 | 未开始 | | |
+| S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 未开始 | | |
+| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 未开始 | | 回放已确认 MF 编码 |
+| S8 | Pocket 磁盘管理 + 暂存台 + KeyBuddy | 未开始 | | Win 重设计 |
+| S9 | 语言/默认侧栏/收尾发布 | 未开始 | | 版本号已确认 1.2.59 |
+
+## 七、执行记录
+（执行时逐批追加，格式如下）
+```
+### S1 执行记录（日期）
+- 完成内容：…
+- 提交：<hash> <主题>
+- 验证：npm test N 项（x 过 / y 跳）/ build:ui 过 / cargo test N 过
+- 偏离计划：…（如有）
+```
