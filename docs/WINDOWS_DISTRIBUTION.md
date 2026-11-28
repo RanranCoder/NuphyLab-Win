@@ -25,7 +25,7 @@ npm run package:win
 
 ## 版本线
 
-`package.json` 的 `version` 是 Windows 版本的唯一来源（exe VERSIONINFO、zip/setup.exe 文件名、signing.json 均由它派生）。Windows 移植从 macOS v1.0.11 基线起步后使用独立版本线：**v1.0.12（2026-11-14）为首个包含 Windows 修复批次（BUG_AUDIT 跨平台项 + cargo-win PATH 大小写修复）的版本**；macOS 主线的 v1.0.10/v1.0.11 修复记录见 `README.zh-CN.md`，不与 Windows 版本号互换。
+`package.json` 的 `version` 是 Windows 版本的唯一来源（exe VERSIONINFO、zip/setup.exe 文件名、signing.json 均由它派生）。Windows 移植从 macOS v1.0.11 基线起步后曾使用独立版本线（v1.0.12，2026-11-14）；自 **v1.2.59（2026-11-29）起与 macOS 主线版本号对齐**（完成 Mac v1.2.48–v1.2.59 全量功能同步后跟进）。应用内更新 feed：`updates/appcast-win.xml`（GitHub Release 资产分发，`RanranCoder/NuphyLab-Win` releases/latest/download），Ed25519 签名，验证公钥内嵌于壳 `updater/crypto.rs`；签名私钥仅存于发布机。
 
 ## 代码签名（分发硬门槛）
 
