@@ -171,12 +171,11 @@ fn reply_error(slot: &Rc<RefCell<Option<WebView>>>, id: i64, message: &str) {
 }
 
 /// Bridges registered by name only for now: the 1.2.59 UI panels probe them,
-/// but their native implementations land with S5–S8. Rejecting the promise
+/// but their native implementations land with S7–S8. Rejecting the promise
 /// (instead of leaving it pending or absent) keeps every panel on its error
 /// path, which the UI already renders.
-const PENDING_BRIDGES: [&str; 9] = [
+const PENDING_BRIDGES: [&str; 8] = [
     "dockScenes",
-    "voiceInput",
     "voiceControl",
     "colorPicker",
     "keyBuddy",
@@ -291,6 +290,7 @@ pub fn build(
     dragconvert: crate::dragconvert::DragHandle,
     selection: crate::selection::SelectionHandle,
     updater: crate::updater::UpdaterHandle,
+    voice: crate::voiceinput::VoiceHandle,
 ) -> Result<WebView, wry::Error> {
     let navigation_log = log.clone();
     let ipc_hotkeys = hotkeys.clone();
@@ -302,6 +302,7 @@ pub fn build(
     let ipc_drag = dragconvert;
     let ipc_selection = selection;
     let ipc_updater = updater;
+    let ipc_voice = voice;
     let download_log = log.clone();
     WebViewBuilder::new()
         .with_url(url.to_string())
@@ -343,6 +344,12 @@ pub fn build(
                     // `nuphylab:app-update` events, not through this promise.
                     let op = payload.get("op").and_then(Value::as_str).unwrap_or("").to_string();
                     ipc_updater.send(crate::updater::Op::Ipc { id, op, values: payload });
+                }
+                "voiceInput" => {
+                    // Voice Input: every action answers with the full state
+                    // snapshot via the same BridgeReply chain; the pushed
+                    // `nuphylab:voice-input-state` events ride CustomEvent.
+                    ipc_voice.send(crate::voiceinput::Op::Ipc { id, values: payload });
                 }
                 bridge if PENDING_BRIDGES.contains(&bridge) => {
                     // Placeholder rejections for the 1.2.59 panels whose native

@@ -15,6 +15,7 @@ mod selection;
 mod theme;
 mod traymenu;
 mod updater;
+mod voiceinput;
 mod webview;
 mod win;
 mod worker;
@@ -111,6 +112,15 @@ fn resolve_data_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(|base| PathBuf::from(base).join("Air Studio"))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+// Bundled voice-input assets (layout parity with assets/typing-sounds).
+pub fn voice_default_cleanup_prompt_path() -> std::path::PathBuf {
+    resolve_root().join("assets").join("voice-input").join("cleanup-prompt.txt")
+}
+
+pub fn voice_service_presets_path() -> std::path::PathBuf {
+    resolve_root().join("assets").join("voice-input").join("service-presets.json")
 }
 
 fn read_language(data_dir: &std::path::Path) -> bool {
@@ -490,6 +500,10 @@ fn main() {
     // In-app updater: bridge worker only; it never touches hooks or the server.
     let (updater_handle, updater_core) = updater::spawn(&data_dir, log.clone(), proxy.clone());
 
+    // Voice Input: settings/credential worker; the capture pipeline wires into
+    // this worker's session loop (S6 milestone: file transcription).
+    let voice_handle = voiceinput::spawn(&data_dir, log.clone(), proxy.clone());
+
     let mut tray = match tray_icon {
         Some(icon) => {
             let exe = autostart::current_exe_path().unwrap_or_default();
@@ -564,7 +578,7 @@ fn main() {
                 drag_hook.start(&drag_core);
                 selection_handle.send(selection::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
                 selection_hook.start(selection_handle.sender());
-                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone()) {
+                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice_handle.clone()) {
                     Ok(webview) => {
                         if devtools {
                             webview.open_devtools();
