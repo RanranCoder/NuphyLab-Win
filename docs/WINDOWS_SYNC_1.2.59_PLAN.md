@@ -166,7 +166,7 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 | S1 | shared 层 + 新预设/Bad Apple | 已完成 | 4f0c95f | sidebar-migration 提前并入 |
 | S2 | server 层（cohort/侧灯租约/语言/侧栏清理） | 已完成 | 见 S2 提交 | 侧灯模型测试移交 S5 |
 | S3 | UI 层 22 新 + 接线 | 已完成 | c179e8b | 桥 shim 占位拒绝；settings-about-updates.test 已恢复 |
-| S4 | 固件 2.0.0.7（HIDBridge） | 已完成 | 见 S4 提交 | F4 键位租约不移植（macOS 专属） |
+| S4 | 固件 2.0.0.7（HIDBridge） | 已完成 | 129e2b7 | F4 键位租约不移植（macOS 专属） |
 | S5 | 侧灯状态模式（HIDBridge journal） | 未开始 | | 需先切换侧灯所有权模型（含 S2 移交测试） |
 | S6 | 语音输入 Win 原生 | 未开始 | | |
 | S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 未开始 | | |
