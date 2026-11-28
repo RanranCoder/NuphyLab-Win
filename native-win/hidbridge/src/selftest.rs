@@ -44,7 +44,7 @@ pub fn run() -> Result<usize> {
     test_led_count(&check)?;
     test_colors(&check)?;
     test_firmware_upgrade_lifecycle(&check)?;
-    test_side_sync(&check)?;
+    test_side_lease(&check)?;
     test_air_link_color_guard(&check)?;
     test_input_hooks(&check)?;
     test_typing(&check)?;
@@ -219,6 +219,7 @@ fn test_journals(check: &Check) -> Result<()> {
         rendered_colors: vec![0; 312],
         custom_colors: None,
         lighting_profile: Some(1),
+        side_only: None,
     };
     let win_data = serde_json::to_vec(&record.to_json()).unwrap();
     std::fs::write(&journal.legacy_url, &win_data).unwrap();
@@ -342,6 +343,7 @@ fn test_s4_frames(check: &Check) -> Result<()> {
         rendered_colors: vec![0; 312],
         custom_colors: None,
         lighting_profile: None,
+        side_only: None,
     };
     let decoded_old = LightingBackup::from_json(&old_backup.to_json())?;
     check.ok(decoded_old.lighting_profile.unwrap_or(0) == 0, "legacy backup belongs to old fixed Mac route")?;
@@ -556,34 +558,47 @@ fn test_colors(check: &Check) -> Result<()> {
     Ok(())
 }
 
-/// The side sync writes the side zone through the plain D6 echo while a session
-/// owns lighting, skips redundant writes, and never blocks later restoration.
-fn test_side_sync(check: &Check) -> Result<()> {
+/// Mac 1.2.59 side-only leases (ported scenarios from testConnectionWakeLifecycle's
+/// side block): a side command durably owns only the side fields through a
+/// schema-2 journal, main-zone adjustments survive every release path, and
+/// promoting to a main session replaces the lease with a whole-lighting journal.
+/// Win has no native connection-wake/board-sleep paths, so the wake ending
+/// reduces to an ordinary restore.
+fn test_side_lease(check: &Check) -> Result<()> {
     use std::cell::RefCell;
     struct Board {
-        state: Vec<u8>,
-        rgb: Vec<u8>,
+        profile: u8,
+        // Each Mac/Win profile owns its own lighting state; the D6/D8 handle
+        // byte routes writes to that profile's fields.
+        states: Vec<Vec<u8>>,
+        palette: Vec<u8>,
         writes: usize,
+        fail_side_write: bool,
     }
     impl Board {
         fn exchange(&mut self, frame: &[u8; REPORT_SIZE]) -> Result<[u8; REPORT_SIZE]> {
             let command = frame[1];
             let length = frame[4] as usize;
             let address = frame[5] as usize | (frame[6] as usize) << 8;
+            if self.fail_side_write && command == 0xd6 && address == 9 {
+                self.fail_side_write = false;
+                return Err(failure("HID_TIMEOUT", "simulated one failed side write"));
+            }
+            let handle = frame[7] as usize;
             let payload: Vec<u8> = match command {
-                0xa1 => vec![23, 0, 1, 0xaa, 6, 0, 0, 0],
-                0xa0 => vec![0, 8, 4, 6, 16, 2, 0, 0],
+                0xa1 => vec![16, 0, 1, 0xaa, 6, 0, 0, 0],
+                0xa0 => vec![self.profile, 8, 4, 6, 16, 2, 0, 0],
                 0xd1 => vec![104],
-                0xd5 => self.state.clone(),
-                0xd2 => self.rgb[address..address + length].to_vec(),
+                0xd5 => self.states[handle].clone(),
+                0xd2 => {
+                    let mut rgb = self.palette.clone();
+                    rgb.resize(312, 0);
+                    rgb[address..address + length].to_vec()
+                }
                 0xd6 => {
                     self.writes += 1;
                     let payload = frame[8..8 + length].to_vec();
-                    self.state[address..address + length].copy_from_slice(&payload);
-                    if address <= 6 && address + length >= 9 {
-                        let quantized = protocol::main_color_readback(&self.state[6..9]);
-                        self.state[6..9].copy_from_slice(&quantized);
-                    }
+                    self.states[handle][address..address + length].copy_from_slice(&payload);
                     payload
                 }
                 0xd8 => {
@@ -591,14 +606,14 @@ fn test_side_sync(check: &Check) -> Result<()> {
                     let payload = frame[8..8 + length].to_vec();
                     for index in (0..length).step_by(4) {
                         let start = payload[index] as usize * 3;
-                        self.rgb[start..start + 3].copy_from_slice(&payload[index + 1..index + 4]);
+                        self.palette[start..start + 3].copy_from_slice(&payload[index + 1..index + 4]);
                     }
                     payload
                 }
-                _ => return Err(failure("SELF_TEST", "Unexpected side-sync command")),
+                _ => return Err(failure("SELF_TEST", "Unexpected side-lease command")),
             };
             if payload.len() != length {
-                return Err(failure("SELF_TEST", "Incorrect side-sync response length"));
+                return Err(failure("SELF_TEST", "Incorrect side-lease response length"));
             }
             let mut reply = [0u8; REPORT_SIZE];
             reply[0] = 0xaa;
@@ -609,63 +624,163 @@ fn test_side_sync(check: &Check) -> Result<()> {
             Ok(reply)
         }
     }
-    let dir = temp_dir("nuphylab-side-sync-test");
-    let original = vec![6, 100, 2, 0, 1, 0, 0, 9, 255, 4, 60, 4, 1, 0, 255, 0, 0, 0, 80, 80, 80, 0];
-    let board = std::rc::Rc::new(RefCell::new(Board {
-        state: original.clone(),
-        rgb: vec![0; 312],
-        writes: 0,
-    }));
-    let journals = LightingJournals::new(dir.join("original.json"));
-    let exchange_board = std::rc::Rc::clone(&board);
-    let device = RefCell::new(Air75Device::new_test(
-        journals.legacy_url.clone(),
-        Box::new(move |frame| exchange_board.borrow_mut().exchange(frame)),
-    ));
-    {
-        let mut device = device.borrow_mut();
+    let original: Vec<u8> = vec![6, 100, 2, 0, 1, 0, 0, 9, 255, 4, 60, 4, 1, 0, 255, 0, 0];
+    let new_device = |journal_url: PathBuf, board: &std::rc::Rc<RefCell<Board>>| {
+        let exchange_board = std::rc::Rc::clone(board);
+        Air75Device::new_test(journal_url, Box::new(move |frame| exchange_board.borrow_mut().exchange(frame)))
+    };
+
+    // Production side leases: independent main adjustments survive every
+    // release path. This board is an in-memory transport, never real HID.
+    for end in ["off", "disconnect", "shutdown", "reconnect", "rollback", "promote"] {
+        let dir = temp_dir("nuphylab-side-lease-test");
+        let board = std::rc::Rc::new(RefCell::new(Board {
+            profile: 0,
+            states: vec![original.clone(), original.clone()],
+            palette: vec![0; 252],
+            writes: 0,
+            fail_side_write: false,
+        }));
+        let journals = LightingJournals::new(dir.join("side.json"));
+        let mut device = new_device(journals.legacy_url.clone(), &board);
         device.connect()?;
-        match device.sync_side([48, 96, 255], 40) {
-            Err(error) => check.ok(error.code == "NOT_ARMED", "side sync refuses an unarmed session")?,
-            Ok(_) => return Err(failure("SELF_TEST", "unarmed side sync was accepted")),
+        let original_side = board.borrow().states[0][9..17].to_vec();
+        let original_palette = board.borrow().palette.clone();
+        device.set_side([29, 95, 185], 47, None)?;
+        check.ok(
+            journals.read(&journals.url(0), "self-test")?.side_only == Some(true),
+            "side operation durably owns only side state",
+        )?;
+        board.borrow_mut().states[0][1] = 25;
+        match end {
+            "off" => {
+                device.restore_side(None)?;
+                device.disconnect()?;
+            }
+            "disconnect" => {
+                device.disconnect()?;
+            }
+            "shutdown" => {
+                check.ok(device.shutdown(), "side-only shutdown succeeds")?;
+            }
+            "reconnect" => {
+                device.simulate_removal();
+                let mut recovered = new_device(journals.legacy_url.clone(), &board);
+                recovered.connect()?;
+                recovered.restore(None)?;
+                check.ok(!recovered.recovery_pending(), "restarted side journal completes")?;
+            }
+            "rollback" => {
+                board.borrow_mut().fail_side_write = true;
+                match device.set_side([100, 10, 10], 30, None) {
+                    Err(error) => check.ok(error.code == "HID_TIMEOUT", "failed side mutation rolls back its zone only")?,
+                    Ok(_) => return Err(failure("SELF_TEST", "failed side write accepted")),
+                }
+            }
+            _ => {
+                device.arm()?;
+                check.ok(
+                    journals.read(&journals.url(0), "self-test")?.side_only != Some(true),
+                    "main acquisition creates a new whole lease",
+                )?;
+                device.restore(None)?;
+            }
         }
-        device.arm()?;
-        let first = device.sync_side([48, 96, 255], 40)?;
-        {
-            let board = board.borrow();
-            check.ok(first["synced"] == json!(true), "first side sync writes")?;
-            check.ok(
-                board.state[9] == 2
-                    && board.state[10] == 40
-                    && board.state[12] == 0
-                    && board.state[13] == 0
-                    && board.state[14..17] == [48u8, 96, 255],
-                "side sync writes static mode, brightness and colour",
-            )?;
-            check.ok(
-                board.state[0] == 21 && board.state[1] == 100 && board.state[17..22] == original[17..22],
-                "side sync preserves the owned main session and preset fields",
-            )?;
+        let state = board.borrow().states[0].clone();
+        check.ok(state[1] == 25, &format!("{end} preserves user's newer main brightness"))?;
+        check.ok(state[9..17] == original_side[..], &format!("{end} restores original side fields"))?;
+        check.ok(board.borrow().palette == original_palette, &format!("{end} leaves exact main palette untouched"))?;
+        if end != "reconnect" {
+            check.ok(!device.recovery_pending(), &format!("{end} finishes side journal without later main restoration"))?;
         }
-        let writes_after_first = board.borrow().writes;
-        let second = device.sync_side([48, 96, 255], 40)?;
-        check.ok(
-            second["synced"] == json!(false) && board.borrow().writes == writes_after_first,
-            "an unchanged side zone skips the D6 write",
-        )?;
-        let dimmer = device.sync_side([48, 96, 255], 12)?;
-        check.ok(
-            dimmer["synced"] == json!(true) && board.borrow().state[10] == 12,
-            "a changed sync writes again",
-        )?;
-        device.restore()?;
-        check.ok(
-            board.borrow().state == original && !device.recovery_pending(),
-            "restore returns the original side configuration exactly",
-        )?;
-        check.ok(device.shutdown(), "side sync session shuts down restored")?;
+        std::fs::remove_dir_all(&dir).ok();
     }
-    std::fs::remove_dir_all(&dir).ok();
+
+    // Each Mac/Win profile owns its own dormant side lease; returning to a
+    // profile recovers only that profile's side fields and main settings.
+    {
+        let dir = temp_dir("nuphylab-side-lease-test");
+        let board = std::rc::Rc::new(RefCell::new(Board {
+            profile: 0,
+            states: vec![original.clone(), original.clone()],
+            palette: vec![0; 252],
+            writes: 0,
+            fail_side_write: false,
+        }));
+        let journals = LightingJournals::new(dir.join("returned.json"));
+        let mut device = new_device(journals.legacy_url.clone(), &board);
+        device.connect()?;
+        let mac_side = board.borrow().states[0][9..17].to_vec();
+        device.set_side([29, 95, 185], 47, None)?;
+        board.borrow_mut().states[0][1] = 25;
+        board.borrow_mut().profile = 1;
+        device.status()?;
+        device.set_side([70, 110, 90], 40, None)?;
+        board.borrow_mut().states[1][1] = 33;
+        board.borrow_mut().profile = 0;
+        let mac_status = device.status()?;
+        check.ok(
+            mac_status["sideRecoveryPending"] == json!(true) && device.deferred_profiles() == vec![1],
+            "return exposes this profile's dormant side lease without consuming the other",
+        )?;
+        device.restore_side(None)?;
+        {
+            let state = board.borrow().states[0].clone();
+            check.ok(state[1] == 25 && state[9..17] == mac_side[..], "returned Mac side restoration preserves current main settings")?;
+        }
+        device.set_side([100, 10, 10], 30, None)?;
+        device.restore_side(None)?;
+        board.borrow_mut().profile = 1;
+        let win_status = device.status()?;
+        check.ok(win_status["sideRecoveryPending"] == json!(true), "Win recovery remains separately available")?;
+        let win_side = original[9..17].to_vec();
+        device.restore_side(None)?;
+        {
+            let state = board.borrow().states[1].clone();
+            check.ok(
+                state[1] == 33 && state[9..17] == win_side[..] && !device.recovery_pending() && device.deferred_profiles().is_empty(),
+                "both profile journals recover only their own side fields",
+            )?;
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // A side command belongs to the worker's observed profile, including its
+    // first-ever write when no journal exists yet. A stale observation fences
+    // before any write; a fresh new-profile observation acquires its own lease.
+    {
+        let dir = temp_dir("nuphylab-side-lease-test");
+        let board = std::rc::Rc::new(RefCell::new(Board {
+            profile: 1,
+            states: vec![original.clone(), original.clone()],
+            palette: vec![0; 252],
+            writes: 0,
+            fail_side_write: false,
+        }));
+        let journals = LightingJournals::new(dir.join("fenced.json"));
+        let mut device = new_device(journals.legacy_url.clone(), &board);
+        device.connect()?;
+        let state_before = board.borrow().states[1].clone();
+        match device.set_side([111, 158, 133], 47, Some(0)) {
+            Err(error) => check.ok(
+                error.code == "LIGHTING_PROFILE_CHANGED",
+                "profile-fenced side command rejects a stale observation before writing",
+            )?,
+            Ok(_) => return Err(failure("SELF_TEST", "stale first profile write was accepted")),
+        }
+        {
+            let state = board.borrow().states[1].clone();
+            check.ok(state == state_before && board.borrow().writes == 0, "stale first side observation never writes either profile")?;
+        }
+        device.set_side([29, 95, 185], 47, Some(1))?;
+        {
+            let state = board.borrow().states[1].clone();
+            check.ok(state[14..17] == [29u8, 95, 185], "fresh new-profile observation can acquire its own side lease")?;
+        }
+        device.restore_side(Some(1))?;
+        check.ok(!device.recovery_pending(), "fenced side restoration finishes its journal")?;
+        std::fs::remove_dir_all(&dir).ok();
+    }
     Ok(())
 }
 
@@ -674,8 +789,8 @@ fn test_side_sync(check: &Check) -> Result<()> {
 /// only invariant main colours restore exactly in both branches. An uncertain
 /// original must refuse every takeover before any write. Win's connection-wake
 /// preparation lives in the server layer, so the wake scenario exercises the
-/// shared ensure-backup guard through ordinary arm. The side takeover stays
-/// fail-closed here until S5 introduces Mac's side-only lease.
+/// shared ensure-backup guard through ordinary arm; the side path now uses
+/// Mac's side-only lease, which never touches the uncertain main fields.
 fn test_air_link_color_guard(check: &Check) -> Result<()> {
     use std::cell::RefCell;
     const FIRMWARE: [u8; 8] = [0, 0, 2, 0xaa, 7, 0, 0, 0];
@@ -775,20 +890,27 @@ fn test_air_link_color_guard(check: &Check) -> Result<()> {
                     Err(error) => refused(error, "AIRLINK_ORIGINAL_MODE_UNVERIFIED", "a custom AIRLINK original refuses takeover", check)?,
                     Ok(_) => return Err(failure("SELF_TEST", "a custom AIRLINK original was accepted")),
                 },
-                "side" => match device.set_side([24, 40, 56], 15) {
-                    Err(error) => refused(error, "AIRLINK_COLOR_RESTORE_UNVERIFIED", "side takeover stays fail-closed before the S5 side-only lease", check)?,
-                    Ok(_) => return Err(failure("SELF_TEST", "side takeover accepted an uncertain main colour")),
-                },
+                "side" => {
+                    // The side-only lease never touches main fields, so even an
+                    // uncertain main colour takes the side zone safely (Mac
+                    // 1.2.59 allows the side path regardless of main stability).
+                    device.set_side([24, 40, 56], 15, Some(0))?;
+                    device.restore_side(Some(0))?;
+                    check.ok(
+                        board.borrow().state == original && !device.recovery_pending(),
+                        "the side-only path preserves even a nonstable main RGB exactly",
+                    )?;
+                }
                 _ => {
                     device.arm()?;
-                    device.restore()?;
+                    device.restore(Some(0))?;
                     check.ok(
                         board.borrow().state == original && !device.recovery_pending(),
                         "a stable non-gray colour restores the exact state in either D5 branch",
                     )?;
                 }
             }
-            if !matches!(name, "stableRed" | "stableCyan" | "stableYellow") {
+            if !matches!(name, "stableRed" | "stableCyan" | "stableYellow" | "side") {
                 check.ok(board.borrow().writes == 0, "an uncertain original causes zero D6/D8 writes")?;
                 check.ok(board.borrow().state == original, "an uncertain original leaves the board untouched")?;
             }
@@ -912,7 +1034,7 @@ fn test_firmware_upgrade_lifecycle(check: &Check) -> Result<()> {
         let upgraded_state = board.borrow().state.clone();
         let upgraded_rgb = board.borrow().rgb.clone();
         let prior_writes = board.borrow().writes;
-        match device.restore() {
+        match device.restore(None) {
             Err(error) => check.ok(error.code == "BACKUP_FIRMWARE_MISMATCH", "upgrade stops stale owned restoration")?,
             Ok(_) => return Err(failure("SELF_TEST", "cross-firmware live restore was accepted")),
         }
@@ -982,7 +1104,7 @@ fn test_firmware_upgrade_lifecycle(check: &Check) -> Result<()> {
         check.ok(board.borrow().rgb_packets.len() == 7, "explicit verification resends a full frame even when unchanged")?;
         board.borrow_mut().firmware[6] = 124;
         board.borrow_mut().firmware[7] = 124;
-        let restored = device.restore()?;
+        let restored = device.restore(None)?;
         {
             let board = board.borrow();
             check.ok(
@@ -1002,7 +1124,7 @@ fn test_firmware_upgrade_lifecycle(check: &Check) -> Result<()> {
                 && std::fs::read(journals.url(0)).unwrap() == same_firmware_journal,
             "ordinary unplug/reconnect retains same-firmware recovery instead of archiving it",
         )?;
-        device.restore()?;
+        device.restore(None)?;
         {
             let mut board = board.borrow_mut();
             board.state = vec![21, 40, 2, 0, 1, 3, 64, 128, 192, 4, 60, 2, 1, 0, 255, 0, 0, 3, 24, 48, 96, 2];
@@ -1014,7 +1136,7 @@ fn test_firmware_upgrade_lifecycle(check: &Check) -> Result<()> {
         let dim_rendered = device.read_rgb()?;
         device.arm()?;
         device.paint(&vec![15u8; 252], true)?;
-        device.restore()?;
+        device.restore(None)?;
         {
             let actual = device.read_rgb()?;
             let board = board.borrow();
@@ -1038,7 +1160,7 @@ fn test_firmware_upgrade_lifecycle(check: &Check) -> Result<()> {
             let suffix_matches = board.state[board.state.len() - 5..] == raw_preset_state[raw_preset_state.len() - 5..];
             check.ok(suffix_matches, "playback leaves all five preset bytes untouched")?;
         }
-        device.restore()?;
+        device.restore(None)?;
         {
             let board = board.borrow();
             check.ok(
@@ -1061,7 +1183,7 @@ fn test_firmware_upgrade_lifecycle(check: &Check) -> Result<()> {
         )?;
         board.borrow_mut().reject_state_write = false;
         device.connect()?;
-        device.restore()?;
+        device.restore(None)?;
         {
             let board = board.borrow();
             check.ok(board.state == raw_preset_state && !device.recovery_pending(), "a later explicit reconnect completes deferred restoration")?;

@@ -19,12 +19,13 @@ test("all arcade games own lighting and return to the previous scene without cha
     const started = await service.command({ op: "gameStart", gameType, speed: 4 });
     assert.equal(started.ok, true, JSON.stringify(started));
     const running = await until(service.state,
-      state => state.colors.some(color => color !== "#000000") && state.device.state[10] > 0,
+      state => state.colors.some(color => color !== "#000000"),
       `${gameType} did not render its first visible frame`);
     assert.equal(running.game.type, gameType);
     assert.equal(running.playback.mode, "game");
     assert.equal(running.device.state[9], 2);
-    assert.ok(running.device.state[10] > 0, "the side strip follows the game frame");
+    // Side ownership 1.2.59: game output mutes the leased strip.
+    assert.equal(running.device.state[10], 0, "the side strip stays muted during the game");
     assert.equal(running.colors[83], "#000000");
     assert.equal(running.colors.length, 84);
     assert.ok(running.colors.some(color => color !== "#000000"));
@@ -34,7 +35,7 @@ test("all arcade games own lighting and return to the previous scene without cha
     assert.equal(stopped.game.status, "idle");
     assert.equal(stopped.playback.mode, "static");
     assert.deepEqual(stopped.colors, colors);
-    assert.ok(stopped.device.state[10] > 0, "the resumed scene keeps the side strip linked");
+    assert.ok(stopped.device.state[10] > 0, "the resumed scene restores the side strip");
   }
 });
 
@@ -92,7 +93,7 @@ test("pong releases both players on pause and disconnect and resumes only on req
   const connected = await service.state();
   assert.equal(connected.game.status, "paused");
   assert.equal(connected.playback.playing, false);
-  assert.ok(connected.device.state[10] > 0, "the reconnect keeps the side strip linked to the paused game");
+  assert.ok(connected.device.state[10] === 0, "the reconnect keeps the side strip muted for the paused game");
 });
 
 test("record write failure leaves play and lighting responsive and reports an unsaved record", async (t) => {

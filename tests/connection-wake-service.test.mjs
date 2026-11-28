@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
+import {LEGACY_COMMAND_IDS} from '../shared/codex-keys.mjs';
 import {fakeService,until} from './helpers/fake-service.mjs';
 
 const durationMs=4400;
@@ -55,7 +56,10 @@ async function fixture(t,control={}) {
   return fakeService(t,{skipInitialConnect:true,modelId:'air75-v3',firmwareVersion:'1.0.23.6',
     readProbeVerified:true,connectionWake:true,tasks,permissions:{inputMonitoring:true,accessibility:true,canPostEvents:true},
     ...control,outputIdentity:{...identity,...control.outputIdentity},
-    storedSettings:{...settings,...control.storedSettings}});
+    storedSettings:{...settings,...control.storedSettings,
+      // Win server ticks race the helper's legacy codexCommandIds injection;
+      // seeding the same legacy ids directly skips that wake-cancelling write.
+      codexCommandIds:control.storedSettings?.codexCommandIds??[...LEGACY_COMMAND_IDS]}});
 }
 const playing=service=>until(service.state,state=>state.connectionWake?.active===true&&state.connectionWake.status==='playing',
   'verified USB Air did not start its connection animation',1800);
@@ -260,7 +264,7 @@ test('without an ordinary output the completed wake restores the keyboard and re
   assert.equal(paints(await service.operations()).length,count,'same-session reconnect cannot replay completion');
 });
 
-test('an unplugged trigger remains disabled after reconnection wake and native lighting is fully restored',{skip:process.platform==='win32'?'Win 侧灯当前跟随画面（B3 契约），S5 切换侧灯所有权模型后恢复':false},async t=>{
+test('an unplugged trigger remains disabled after reconnection wake and native lighting is fully restored',async t=>{
   const service=await fixture(t,{storedSettings:{autoConnect:true,brightness:100}});
   await playing(service);
   await ok(service,{op:'stop'});
@@ -349,12 +353,12 @@ test('changing brightness during an idle startup cancels it and releases the las
   assert.equal(paints((await service.operations()).slice(cursor)).length,0,'brightness edit must consume this startup');
 });
 
-test('ordinary artwork settings cancel reconnection wake and return its original side lighting',{skip:process.platform==='win32'?'Win 侧灯当前跟随画面（B3 契约），S5 切换侧灯所有权模型后恢复':false},async t=>{
+test('ordinary artwork settings cancel reconnection wake and return its original side lighting',async t=>{
   const cases=[
     ['static brightness','static',{brightness:61},'#0b2034'],
     ['paused outputColorProfile','paused',{outputColorProfile:null},'#123456'],
   ];
-  for(const [name,mode,changes,expectedColor] of cases) await t.test(name,{skip:process.platform==='win32'?'Win 侧灯当前跟随画面（B3 契约），S5 切换侧灯所有权模型后恢复':false},async sub=>{
+  for(const [name,mode,changes,expectedColor] of cases) await t.test(name,async sub=>{
     const service=await fixture(sub,{...coloredPendingControl,storedSettings:{autoConnect:true,brightness:100,quotaSideEnabled:false}});
     await ok(service,{op:'connect'});
     await playing(service);
@@ -395,7 +399,7 @@ test('ordinary artwork settings cancel reconnection wake and return its original
   });
 });
 
-test('gamePause during a reconnection startup cancels white output and retains the paused game',{skip:process.platform==='win32'?'Win 侧灯当前跟随画面（B3 契约）干扰 wake 动画写入时序，S5 切换侧灯所有权模型后恢复':false},async t=>{
+test('gamePause during a reconnection startup cancels white output and retains the paused game',async t=>{
   const service=await fixture(t,{storedSettings:{autoConnect:true,brightness:100}});
   await ok(service,{op:'settings',settings:{sidebarFeatures:[...(await service.state()).settings.sidebarFeatures,'game']}});
   await playing(service);

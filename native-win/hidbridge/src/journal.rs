@@ -18,6 +18,9 @@ pub struct LightingBackup {
     pub rendered_colors: Vec<u8>,
     pub custom_colors: Option<Vec<u8>>,
     pub lighting_profile: Option<u8>,
+    // Legacy journals own both zones. New side-only leases never restore main
+    // settings or palettes, including rollback, reconnect and shutdown.
+    pub side_only: Option<bool>,
 }
 
 pub fn iso8601_now() -> String {
@@ -45,7 +48,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 impl LightingBackup {
     pub fn to_json(&self) -> Value {
         let mut object = json!({
-            "schema": 1,
+            "schema": if self.side_only == Some(true) { 2 } else { 1 },
             "createdAt": self.created_at,
             "vendorID": 0x19f5,
             "productID": 0x1028,
@@ -60,12 +63,24 @@ impl LightingBackup {
         if let Some(profile) = self.lighting_profile {
             object["lightingProfile"] = json!(profile);
         }
+        if self.side_only == Some(true) {
+            object["sideOnly"] = json!(true);
+        }
         object
     }
 
     pub fn from_json(value: &Value) -> Result<LightingBackup> {
         let object = value.as_object().ok_or_else(|| failure("BACKUP_READ_FAILED", "The lighting backup is not a JSON object."))?;
-        if object.get("schema").and_then(|v| v.as_i64()) != Some(1)
+        let schema = object.get("schema").and_then(|v| v.as_i64());
+        let side_only = object.get("sideOnly").and_then(|v| v.as_bool());
+        // Legacy schema-1 journals own both zones. Side-only leases are schema 2
+        // and carry no custom palette, which legacy schema-1 readers reject.
+        let schema_ok = match schema {
+            Some(1) => side_only != Some(true),
+            Some(2) => side_only == Some(true) && object.get("customColors").is_none(),
+            _ => false,
+        };
+        if !schema_ok
             || object.get("vendorID").and_then(|v| v.as_i64()) != Some(0x19f5)
             || object.get("productID").and_then(|v| v.as_i64()) != Some(0x1028)
         {
@@ -86,6 +101,7 @@ impl LightingBackup {
             rendered_colors: int_array("renderedColors")?,
             custom_colors: object.get("customColors").and_then(|v| v.as_array()).map(|a| a.iter().map(|v| v.as_u64().unwrap_or(256) as u8).collect()),
             lighting_profile: object.get("lightingProfile").and_then(|v| v.as_u64()).map(|v| v as u8),
+            side_only: side_only,
         })
     }
 }

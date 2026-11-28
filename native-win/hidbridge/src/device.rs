@@ -51,6 +51,12 @@ pub struct Air75Device {
     pub firmware: Vec<u8>,
     pub led_count: usize,
     pub armed: bool,
+    // Expected Mac/Win profile for the in-flight restoration/side operation.
+    // Every fenced D6/D8 re-checks it so a physical profile switch can never
+    // address another profile's journal or accept its readback.
+    restore_expected_profile: Option<u8>,
+    recovery_profile: Option<u8>,
+    profile_recovery_pending: bool,
 }
 
 // The scripted transport closure is stored boxed so Air75Device stays Send-agnostic.
@@ -79,6 +85,9 @@ impl Air75Device {
             firmware: Vec::new(),
             led_count: 0,
             armed: false,
+            restore_expected_profile: None,
+            recovery_profile: None,
+            profile_recovery_pending: false,
         }
     }
 
@@ -112,6 +121,16 @@ impl Air75Device {
 
     pub fn recovery_pending(&self) -> bool {
         self.backup.is_some() || self.journals.has_legacy() || self.backup_url().exists()
+    }
+
+    // A dormant side-only lease on this profile: recover it before a new side
+    // owner writes, but an already armed main canvas never needs this branch.
+    fn side_recovery_pending(&self) -> bool {
+        self.backup.as_ref().is_some_and(|saved| saved.side_only == Some(true)) && !self.mutation_attempted
+    }
+
+    fn lighting_recovery_pending(&self) -> bool {
+        self.profile_recovery_pending && self.backup.is_some() && !self.mutation_attempted
     }
 
     pub fn deferred_profiles(&self) -> Vec<u8> {
@@ -180,6 +199,16 @@ impl Air75Device {
     }
 
     fn request(&mut self, command: u8, length: usize, address: usize, payload: &[u8]) -> Result<Vec<u8>> {
+        // Fenced writes re-check the caller's expected profile before every
+        // lighting commit: a physical Mac/Win switch between reads must never
+        // address the other profile's journal (Mac 1.2.59 request() preflight).
+        if [0xd6u8, 0xd8].contains(&command) {
+            let expected = self.restore_expected_profile;
+            if let Some(expected) = expected {
+                self.refresh_lighting_profile()?;
+                self.require_expected_lighting_profile(Some(expected))?;
+            }
+        }
         let handle = if [0xd5u8, 0xd6, 0xd8].contains(&command) { self.lighting_profile } else { 0 };
         let frame = protocol::frame(command, length, address, payload, handle, self.key)?;
         let raw = self.exchange(&frame, Duration::from_millis(650))?;
@@ -211,6 +240,10 @@ impl Air75Device {
     }
 
     fn select_recovery_profile(&mut self, reconnected: bool) -> Result<()> {
+        // A journal loaded after a profile change needs restoration against the
+        // newly observed profile before new output may address its fields.
+        let changed_profile = self.recovery_profile.is_some_and(|prior| prior != self.lighting_profile);
+        self.recovery_profile = Some(self.lighting_profile);
         self.journals.migrate_legacy(&self.serial)?;
         if let Some(saved) = &self.backup {
             if saved.lighting_profile.unwrap_or(0) != self.lighting_profile {
@@ -219,12 +252,14 @@ impl Air75Device {
                 self.backup = None;
                 self.mutation_attempted = false;
                 self.armed = false;
+                self.profile_recovery_pending = false;
                 self.first_paint_verified = false;
                 self.last_paint = None;
             }
         }
         if self.backup.is_none() && self.backup_url().exists() {
             self.backup = Some(self.load_backup()?);
+            self.profile_recovery_pending = changed_profile;
         }
         if let Some(saved) = self.backup.clone() {
             if saved.firmware[..6] != self.firmware[..6] {
@@ -299,6 +334,8 @@ impl Air75Device {
             "armed": self.armed,
             "needsRestore": self.recovery_pending(),
             "recoveryPending": self.recovery_pending(),
+            "sideRecoveryPending": self.side_recovery_pending(),
+            "lightingRecoveryPending": self.lighting_recovery_pending(),
             "deferredProfiles": self.deferred_profiles(),
             "backupPath": self.backup_url().to_string_lossy(),
             "capabilities": self.capabilities(),
@@ -328,6 +365,8 @@ impl Air75Device {
             "armed": self.armed,
             "needsRestore": self.recovery_pending(),
             "recoveryPending": self.recovery_pending(),
+            "sideRecoveryPending": self.side_recovery_pending(),
+            "lightingRecoveryPending": self.lighting_recovery_pending(),
             "deferredProfiles": self.deferred_profiles(),
             "backupPath": self.backup_url().to_string_lossy(),
             "firmware": self.firmware,
@@ -345,7 +384,9 @@ impl Air75Device {
     }
 
     pub fn read_state(&mut self) -> Result<Vec<u8>> {
+        let expected = self.restore_expected_profile;
         self.refresh_lighting_profile()?;
+        self.require_expected_lighting_profile(expected)?;
         let Some(length) = protocol::state_length(&self.firmware) else {
             return Err(failure("UNSUPPORTED_PROTOCOL", "键盘协议结构已改变，请更新 NuPhyLab 后重试。未修改键盘设置。"));
         };
@@ -388,10 +429,22 @@ impl Air75Device {
         Ok(record)
     }
 
-    fn ensure_backup(&mut self) -> Result<()> {
+    fn ensure_backup(&mut self, side_only: bool, expected_profile: Option<u8>) -> Result<()> {
         self.require_connected()?;
-        if self.mutation_attempted && self.backup.is_some() {
-            return Ok(());
+        if !side_only && self.backup.as_ref().is_some_and(|saved| saved.side_only == Some(true)) {
+            // Release the side lease before acquiring the main zone. Capture
+            // the user's current main settings, not the older side snapshot.
+            self.restore_side(None)?;
+        }
+        if self.mutation_attempted {
+            if let Some(retained) = self.backup.clone() {
+                // A retained whole lease must stay restorable before this side
+                // write rides on it; side leases skip the main-colour guard.
+                if !side_only {
+                    protocol::require_restorable_main_color(&retained.state, &retained.firmware, true)?;
+                }
+                return Ok(());
+            }
         }
         if self.recovery_pending() {
             return Err(failure("RECOVERY_REQUIRED", "A previous lighting backup exists. Call restore before starting another lighting session."));
@@ -400,18 +453,23 @@ impl Air75Device {
             return Err(failure("UNVERIFIED_FIRMWARE", "此固件未通过逐键灯效能力检查，请检查固件或更新 NuPhyLab。"));
         }
         let state = self.read_state()?;
+        self.require_expected_lighting_profile(expected_profile)?;
         // AIRLINK originals must be recoverable before any takeover: the board's
-        // main colours are only writable while their readback stays exact.
-        protocol::require_restorable_main_color(&state, &self.firmware, true)?;
+        // main colours are only writable while their readback stays exact. A
+        // side-only lease never touches main fields, so the guard is skipped.
+        if !side_only {
+            protocol::require_restorable_main_color(&state, &self.firmware, true)?;
+        }
         let captured_profile = self.lighting_profile;
         if state[9] > 4 {
             return Err(failure("UNSUPPORTED_SIDE_MODE", "The current side mode is outside the five stock modes; no configuration was changed."));
         }
-        if state.len() == 17 && state[0] == 21 && state[1] != 100 {
+        if !side_only && state.len() == 17 && state[0] == 21 && state[1] != 100 {
             return Err(failure("CUSTOM_BACKUP_LOSSY", "Another custom renderer is active below 100% brightness. Its original RAM values cannot be recovered exactly; select a stock effect first."));
         }
-        let colors = self.read_rgb()?;
+        let colors = if side_only { vec![0u8; 312] } else { self.read_rgb()? };
         self.refresh_lighting_profile()?;
+        self.require_expected_lighting_profile(expected_profile)?;
         if captured_profile != self.lighting_profile {
             return Err(failure("LIGHTING_PROFILE_CHANGED", "键盘档位已改变，请重新播放灯效。"));
         }
@@ -423,6 +481,7 @@ impl Air75Device {
             rendered_colors: colors,
             custom_colors: None,
             lighting_profile: Some(self.lighting_profile),
+            side_only: if side_only { Some(true) } else { None },
         };
         let url = self.backup_url();
         if let Some(parent) = url.parent() {
@@ -456,7 +515,9 @@ impl Air75Device {
         // exact verification, and refuse unsupported originals before takeover.
         protocol::require_restorable_main_color(state, &self.firmware, false)?;
         self.verify_lighting_profile_for_write()?;
+        let expected_profile = self.lighting_profile;
         let current = self.read_state()?;
+        self.require_owned_lighting_profile(expected_profile)?;
         let mut payload = protocol::state_write_payload(state, &current, &self.firmware)?;
         if protocol::has_air_preset_aliases(&self.firmware) {
             let input = protocol::exact_main_color_input(&state[6..9])?;
@@ -471,7 +532,8 @@ impl Air75Device {
         let mut last_read = Vec::new();
         for attempt in 0..5 {
             last_read = self.read_state()?;
-            if protocol::states_match(state, &last_read, &self.firmware) {
+            self.require_owned_lighting_profile(expected_profile)?;
+            if protocol::owned_state_matches(state, &last_read, &self.firmware) {
                 return Ok(());
             }
             if attempt < 4 {
@@ -485,11 +547,101 @@ impl Air75Device {
         ))
     }
 
+    fn require_expected_lighting_profile(&self, expected: Option<u8>) -> Result<()> {
+        if let Some(expected) = expected {
+            if expected != self.lighting_profile {
+                return Err(failure(
+                    "LIGHTING_PROFILE_CHANGED",
+                    "Keyboard profile changed since the caller's observation; lighting output was not applied.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn merged_expected_lighting_profile(&self, expected: Option<u8>) -> Result<Option<u8>> {
+        if let (Some(outer), Some(inner)) = (self.restore_expected_profile, expected) {
+            if outer != inner {
+                return Err(failure(
+                    "LIGHTING_PROFILE_CHANGED",
+                    "Nested lighting recovery cannot change the original operation's profile.",
+                ));
+            }
+        }
+        Ok(expected.or(self.restore_expected_profile))
+    }
+
+    fn require_owned_lighting_profile(&self, expected: u8) -> Result<()> {
+        // read_state() performs another A0 and may discover a physical switch
+        // after the first write check. Never address that newly selected profile
+        // with a different profile's original journal, or accept its readback.
+        if self.lighting_profile != expected
+            || !self.backup.as_ref().is_some_and(|saved| saved.lighting_profile.unwrap_or(0) == expected)
+        {
+            return Err(failure(
+                "LIGHTING_PROFILE_CHANGED",
+                "Keyboard profile changed before a verified lighting write; original journal retained.",
+            ));
+        }
+        Ok(())
+    }
+
+    // Side fields are the only leased bytes of a side-only lease: swap the
+    // observed main settings back in and compare with the owned comparator.
+    fn side_state_matches(&self, expected: &[u8], observed: &[u8]) -> bool {
+        if expected.len() != observed.len() || observed.len() < 17 {
+            return false;
+        }
+        let mut target = observed.to_vec();
+        target[9..17].copy_from_slice(&expected[9..17]);
+        protocol::owned_state_matches(&target, observed, &self.firmware)
+    }
+
+    fn write_side_state_verified(&mut self, state: &[u8], expected_profile: Option<u8>) -> Result<()> {
+        self.verify_lighting_profile_for_write()?;
+        self.require_expected_lighting_profile(expected_profile)?;
+        let profile = self.lighting_profile;
+        let payload = state[9..17].to_vec();
+        self.require_owned_lighting_profile(profile)?;
+        // D6 supports an addressed side segment. Do not resend main fields even
+        // with their last read values: Fn adjustments can occur between reads.
+        let echo = self.request(0xd6, payload.len(), 9, &payload)?;
+        if echo != payload {
+            return Err(failure("STATE_ACK_MISMATCH", "D6 did not echo the side payload."));
+        }
+        for attempt in 0..5 {
+            std::thread::sleep(Duration::from_millis(120));
+            let observed = self.read_state()?;
+            self.require_owned_lighting_profile(profile)?;
+            if self.side_state_matches(state, &observed) {
+                return Ok(());
+            }
+            if attempt == 4 {
+                return Err(failure("RESTORE_STATE_MISMATCH", "Side state did not verify; backup retained."));
+            }
+        }
+        unreachable!("side verification loop always returns or throws on the final attempt")
+    }
+
+    fn finish_side_lease(&mut self, saved: &LightingBackup) -> Result<()> {
+        if saved.side_only != Some(true) {
+            return Ok(());
+        }
+        if self.armed || self.load_backup()? != *saved {
+            return Err(failure("INVALID_BACKUP", "The side recovery record changed; retained for review."));
+        }
+        std::fs::remove_file(self.backup_url())
+            .map_err(|e| failure("BACKUP_CLEANUP_FAILED", format!("Verified side restoration could not remove its journal: {e}")))?;
+        self.backup = None;
+        self.mutation_attempted = false;
+        Ok(())
+    }
+
     pub fn arm(&mut self) -> Result<Value> {
         if self.armed {
             return Ok(json!({"armed": true, "backupPath": self.backup_url().to_string_lossy(), "alreadyArmed": true}));
         }
-        self.ensure_backup()?;
+        self.ensure_backup(false, None)?;
         let mut next = self.read_state()?;
         next[0] = 21;
         next[1] = 100;
@@ -595,82 +747,100 @@ impl Air75Device {
         }
     }
 
-    pub fn set_side(&mut self, color: [u8; 3], brightness: u8) -> Result<Value> {
+    pub fn set_side(&mut self, color: [u8; 3], brightness: u8, expected_profile: Option<u8>) -> Result<Value> {
         if brightness > 100 {
             return Err(failure("INVALID_SIDE", "side brightness must be an integer from 0 to 100."));
         }
-        let mut state = self.read_state()?;
+        let before = self.read_state()?;
+        self.require_expected_lighting_profile(expected_profile)?;
+        let mut state = before.clone();
         state[9] = 2;
         state[10] = brightness;
         state[12] = 0;
         state[13] = 0;
         state[14..17].copy_from_slice(&color);
-        if protocol::states_match(&state, &self.read_state()?, &self.firmware) {
-            return Ok(json!({"sideIndependent": false, "changed": false, "state": state}));
+        let observed = self.read_state()?;
+        self.require_expected_lighting_profile(expected_profile)?;
+        if self.side_state_matches(&state, &observed) {
+            return Ok(json!({"sideIndependent": false, "changed": false, "verified": true, "state": state}));
         }
-        self.ensure_backup()?;
+        self.ensure_backup(true, expected_profile)?;
+        self.require_expected_lighting_profile(expected_profile)?;
         self.mutation_attempted = true;
-        match self.write_state_verified(&state) {
+        match self.write_side_state_verified(&state, expected_profile) {
             Ok(()) => Ok(json!({"sideIndependent": false, "changed": true, "state": state, "verified": true})),
-            Err(error) => Err(self.rollback_error(error)),
+            Err(original) => {
+                if original.code == "LIGHTING_PROFILE_CHANGED" {
+                    return Err(original);
+                }
+                // A failed side write restores its own zone only: a retained
+                // main lease keeps its journal, and an armed canvas stays armed.
+                let side_only_lease = self.backup.as_ref().is_some_and(|saved| saved.side_only == Some(true));
+                let restoration = if side_only_lease {
+                    self.restore_side(None).map(|_| ())
+                } else {
+                    self.write_side_state_verified(&before, expected_profile)
+                };
+                if let Err(error) = restoration {
+                    return Err(failure(
+                        "RESTORE_REQUIRED",
+                        format!("Side write failed: {original}. Side restoration failed: {error}. Original journal retained."),
+                    ));
+                }
+                Err(failure(
+                    original.code.as_str(),
+                    format!("{original}. Prior side state restored; main lighting unchanged."),
+                ))
+            }
         }
     }
 
-    /// Frame-following side-light sync. Runs on throttled animation frames while
-    /// a session owns lighting, so it settles for the D6 echo instead of the
-    /// full sleep-plus-readback verify: a dropped write is corrected by the next
-    /// sync frame rather than by a rollback. Never rolls back on its own; the
-    /// caller treats sync failures as cosmetic.
-    pub fn sync_side(&mut self, color: [u8; 3], brightness: u8) -> Result<Value> {
-        if !self.armed {
-            return Err(failure("NOT_ARMED", "Side sync requires an armed lighting session."));
-        }
-        self.verify_lighting_profile_for_write()?;
-        let current = self.read_state()?;
-        let mut state = current.clone();
-        state[9] = 2;
-        state[10] = brightness;
-        state[12] = 0;
-        state[13] = 0;
-        state[14..17].copy_from_slice(&color);
-        if protocol::states_match(&state, &current, &self.firmware) {
-            return Ok(json!({"synced": false, "state": state}));
-        }
-        self.mutation_attempted = true;
-        let mut payload = protocol::state_write_payload(&state, &current, &self.firmware)?;
-        if protocol::has_air_preset_aliases(&self.firmware) {
-            let input = protocol::exact_main_color_input(&state[6..9])?;
-            payload[6..9].copy_from_slice(&input);
-        }
-        let echoed = self.request(0xd6, payload.len(), 0, &payload)?;
-        if echoed != payload {
-            return Err(failure("STATE_ACK_MISMATCH", "D6 did not echo the side sync payload."));
-        }
-        Ok(json!({"synced": true, "state": state, "verified": false}))
-    }
-
-    pub fn restore_side(&mut self) -> Result<Value> {
+    pub fn restore_side(&mut self, expected_profile: Option<u8>) -> Result<Value> {
         self.require_connected()?;
+        if expected_profile.is_some() {
+            self.refresh_lighting_profile()?;
+            self.require_expected_lighting_profile(expected_profile)?;
+        }
         let Some(saved) = self.backup.clone() else {
             return Ok(json!({"changed": false, "reason": "noBackup", "sideIndependent": false}));
         };
+        self.verify_lighting_profile_for_write()?;
         let mut state = self.read_state()?;
         state[9..17].copy_from_slice(&saved.state[9..17]);
-        if protocol::states_match(&state, &self.read_state()?, &self.firmware) {
-            return Ok(json!({"changed": false, "state": state, "sideIndependent": false}));
+        let observed_now = self.read_state()?;
+        let changed = !self.side_state_matches(&state, &observed_now);
+        if changed {
+            self.mutation_attempted = true;
+            self.write_side_state_verified(&state, expected_profile)?;
         }
-        self.mutation_attempted = true;
-        match self.write_state_verified(&state) {
-            Ok(()) => Ok(json!({"changed": true, "restored": true, "verified": true, "state": state, "sideIndependent": false})),
-            Err(error) => Err(self.rollback_error(error)),
+        let observed = self.read_state()?;
+        self.require_owned_lighting_profile(saved.lighting_profile.unwrap_or(0))?;
+        if !self.side_state_matches(&state, &observed) {
+            return Err(failure("RESTORE_STATE_MISMATCH", "Side restoration did not verify; backup retained."));
         }
+        self.finish_side_lease(&saved)?;
+        Ok(json!({
+            "changed": changed,
+            "restored": true,
+            "verified": true,
+            "state": observed,
+            "sideIndependent": false,
+            "needsRestore": self.recovery_pending(),
+        }))
     }
 
     fn rollback_error(&mut self, original: crate::error::BridgeError) -> crate::error::BridgeError {
         if original.code == "LIGHTING_PROFILE_CHANGED" {
             return original;
         }
-        match self.restore() {
+        // Automatic rollback belongs to the journaled profile, never to a
+        // profile the worker may have re-observed mid-failure.
+        let retained_url = match &self.backup {
+            Some(saved) => self.journals.url(saved.lighting_profile.unwrap_or(0)),
+            None => self.backup_url(),
+        };
+        let expected_profile = self.backup.as_ref().map(|saved| saved.lighting_profile.unwrap_or(0)).or(Some(self.lighting_profile));
+        match self.restore(expected_profile) {
             Ok(_) => crate::error::BridgeError {
                 code: original.code,
                 message: format!("{}. Original lighting was restored and verified.", original.message),
@@ -679,22 +849,50 @@ impl Air75Device {
                 code: "RESTORE_REQUIRED".into(),
                 message: format!(
                     "Lighting operation failed: {}. Restoration also failed: {}. Backup retained at {}.",
-                    original.message, error, self.backup_url().display()
+                    original.message, error, retained_url.display()
                 ),
             },
         }
     }
 
-    pub fn restore(&mut self) -> Result<Value> {
+    pub fn restore(&mut self, expected_profile: Option<u8>) -> Result<Value> {
+        let expected_profile = self.merged_expected_lighting_profile(expected_profile)?;
+        // Automatic cleanup belongs to the profile originally observed by the
+        // worker. Fence before journal selection and every D6/D8. Explicit
+        // recovery without a profile keeps its current-profile meaning.
+        if expected_profile.is_some() {
+            if !self.connected() {
+                return Err(failure("DEVICE_NOT_FOUND", "Keyboard is not connected; recovery retained."));
+            }
+            self.refresh_lighting_profile()?;
+            self.require_expected_lighting_profile(expected_profile)?;
+        }
+        let prior_expected_profile = self.restore_expected_profile;
+        self.restore_expected_profile = expected_profile;
+        let result = self.restore_within_profile(expected_profile);
+        self.restore_expected_profile = prior_expected_profile;
+        result
+    }
+
+    fn restore_within_profile(&mut self, expected_profile: Option<u8>) -> Result<Value> {
         if !self.connected() && self.has_pending_backups() {
             self.connect()?;
         } else if self.connected() {
             self.identify()?;
             self.read_state()?;
+            self.require_expected_lighting_profile(expected_profile)?;
             self.select_recovery_profile(false)?;
         }
         if !self.recovery_pending() {
-            return Ok(json!({"restored": false, "reason": "noBackupForCurrentProfile", "verified": true, "needsRestore": false, "recoveryPending": false, "deferredProfiles": self.deferred_profiles()}));
+            return Ok(json!({
+                "restored": false,
+                "reason": "noBackupForCurrentProfile",
+                "verified": true,
+                "needsRestore": false,
+                "recoveryPending": false,
+                "lightingProfile": self.lighting_profile,
+                "deferredProfiles": self.deferred_profiles(),
+            }));
         }
         let saved = match self.backup.clone() {
             Some(current) => current,
@@ -708,6 +906,19 @@ impl Air75Device {
         if saved.firmware[..6] != self.firmware[..6] {
             return Err(failure("BACKUP_FIRMWARE_MISMATCH", "Firmware changed since the backup. Refusing to restore an unverified configuration."));
         }
+        if saved.side_only == Some(true) {
+            // A dormant side lease restores its own fields only, including
+            // rollback, reconnect and shutdown paths.
+            let result = self.restore_side(expected_profile);
+            return result.map(|mut value| {
+                value["verification"] = json!("ownedSideState");
+                value["recoveryPending"] = json!(self.recovery_pending());
+                value["lightingProfile"] = json!(self.lighting_profile);
+                value["deferredProfiles"] = json!(self.deferred_profiles());
+                value
+            });
+        }
+        protocol::require_restorable_main_color(&saved.state, &saved.firmware, true)?;
         self.mutation_attempted = true;
         if saved.state.len() == 17 && saved.state[0] == 21 && saved.state[1] != 100 {
             return Err(failure("CUSTOM_BACKUP_LOSSY", "Cannot exactly restore a dimmed custom framebuffer."));
@@ -742,7 +953,7 @@ impl Air75Device {
         }
         let mut target = protocol::restore_target(&saved.state);
         let restores_off = target != saved.state;
-        if restores_off && protocol::states_match(&saved.state, &self.read_state()?, &self.firmware) {
+        if restores_off && protocol::owned_state_matches(&saved.state, &self.read_state()?, &self.firmware) {
             // A rejected arm may have left the board switched off throughout.
             // No write is needed to restore an already unchanged state.
             target = saved.state.clone();
@@ -787,11 +998,17 @@ impl Air75Device {
             }
         }
         let observed = self.read_state()?;
-        if !protocol::states_match(&target, &observed, &self.firmware) {
+        if !protocol::owned_state_matches(&target, &observed, &self.firmware) {
             return Err(failure("RESTORE_STATE_MISMATCH", "Lighting state changed during restoration. Backup retained."));
         }
-        // A moving stock effect will not reproduce an old frame. D5 verifies
-        // its complete configuration; D2 is required for an original custom frame.
+        // A moving stock effect will not reproduce an old frame. Verify every
+        // owned main/side field, plus D2 for original custom/off output.
+        self.refresh_lighting_profile()?;
+        self.require_expected_lighting_profile(expected_profile)?;
+        self.require_owned_lighting_profile(saved.lighting_profile.unwrap_or(0))?;
+        if self.load_backup()? != saved {
+            return Err(failure("INVALID_BACKUP", "The active backup changed during restoration; retained for review."));
+        }
         std::fs::remove_file(self.backup_url())
             .map_err(|e| failure("BACKUP_CLEANUP_FAILED", format!("Lighting is verified restored, but the backup could not be removed: {e}")))?;
         self.backup = None;
@@ -799,14 +1016,16 @@ impl Air75Device {
         self.armed = false;
         self.first_paint_verified = false;
         self.last_paint = None;
+        self.profile_recovery_pending = false;
         Ok(json!({
             "restored": true,
             "verified": true,
             "state": observed,
             "needsRestore": false,
             "recoveryPending": false,
+            "lightingProfile": self.lighting_profile,
             "deferredProfiles": self.deferred_profiles(),
-            "verification": if restores_off { "allLightsOff" } else if saved.state[0] == 21 { "stateAndCustomColors" } else { "completeState" },
+            "verification": if restores_off { "allLightsOff" } else if saved.state[0] == 21 { "ownedStateAndCustomColors" } else { "ownedMainAndSideState" },
         }))
     }
 
@@ -815,10 +1034,15 @@ impl Air75Device {
         // A failed restore must not trap the USB handle open. Keep the durable
         // journal and explicitly report deferred restoration after releasing it.
         if self.recovery_pending() {
-            match self.restore() {
+            let retained_url = match &self.backup {
+                Some(saved) => self.journals.url(saved.lighting_profile.unwrap_or(0)),
+                None => self.backup_url(),
+            };
+            let expected_profile = self.backup.as_ref().map(|saved| saved.lighting_profile.unwrap_or(0)).or(Some(self.lighting_profile));
+            match self.restore(expected_profile) {
                 Ok(result) => restored = result,
                 Err(error) => {
-                    restored = json!({"restored": false, "verified": false, "error": format!("{error}")});
+                    restored = json!({"restored": false, "verified": false, "error": format!("{error}"), "backupPath": retained_url.to_string_lossy()});
                     diagnostic(&format!("Disconnect recovery deferred: {error}"));
                 }
             }
@@ -836,6 +1060,11 @@ impl Air75Device {
     pub fn shutdown(&mut self) -> bool {
         let mut ok = true;
         if self.mutation_attempted {
+            let retained_url = match &self.backup {
+                Some(saved) => self.journals.url(saved.lighting_profile.unwrap_or(0)),
+                None => self.backup_url(),
+            };
+            let expected_profile = self.backup.as_ref().map(|saved| saved.lighting_profile.unwrap_or(0)).or(Some(self.lighting_profile));
             if !self.connected() {
                 // USB removal makes restoration impossible. A validated
                 // durable journal is a safe deferred exit, not a restore.
@@ -847,23 +1076,23 @@ impl Air75Device {
                             Err(error) => {
                                 ok = false;
                                 diagnostic(&format!("RESTORE REQUIRED: {error}"));
-                                emit(json!({"event": "restoreFailed", "error": format!("{error}"), "backupPath": self.backup_url().to_string_lossy()}));
+                                emit(json!({"event": "restoreFailed", "error": format!("{error}"), "backupPath": retained_url.to_string_lossy()}));
                             }
                         }
                     }
                     Err(error) => {
                         ok = false;
                         diagnostic(&format!("RESTORE REQUIRED: {error}"));
-                        emit(json!({"event": "restoreFailed", "error": format!("{error}"), "backupPath": self.backup_url().to_string_lossy()}));
+                        emit(json!({"event": "restoreFailed", "error": format!("{error}"), "backupPath": retained_url.to_string_lossy()}));
                     }
                 }
             } else {
-                match self.restore() {
+                match self.restore(expected_profile) {
                     Ok(result) => emit(json!({"event": "restoredOnExit", "result": result})),
                     Err(error) => {
                         ok = false;
                         diagnostic(&format!("RESTORE REQUIRED: {error}"));
-                        emit(json!({"event": "restoreFailed", "error": format!("{error}"), "backupPath": self.backup_url().to_string_lossy()}));
+                        emit(json!({"event": "restoreFailed", "error": format!("{error}"), "backupPath": retained_url.to_string_lossy()}));
                     }
                 }
             }

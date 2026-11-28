@@ -2,16 +2,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fakeService, until } from "./helpers/fake-service.mjs";
 
-function assertArmedAndSyncedBeforePaint(operations, event) {
+function assertArmedAndMutedBeforePaint(operations, event) {
   const eventAt = operations.findLastIndex((entry) => entry.event === event);
   assert.ok(eventAt >= 0, `expected injected event ${event}`);
   const after = operations.slice(eventAt + 1);
   const paintAt = after.findIndex((entry) => entry.op === "paint");
   const armAt = after.findIndex((entry) => entry.op === "arm");
-  const syncAt = after.findIndex((entry) => entry.op === "sideSync");
+  // Side ownership 1.2.59: software-owned output mutes the strip right after
+  // arming instead of syncing it to the painted frame.
+  const muteAt = after.findIndex(
+    (entry) => entry.op === "side" && entry.color === "#000000" && entry.brightness === 0,
+  );
   assert.ok(
-    armAt >= 0 && paintAt > armAt && syncAt > paintAt,
-    `expected arm → paint → side sync after ${event}, got ${JSON.stringify(after)}`,
+    armAt >= 0 && muteAt > armAt && paintAt > armAt,
+    `expected arm → side mute → paint after ${event}, got ${JSON.stringify(after)}`,
   );
 }
 test('unplug in Win then reconnect in Mac preserves Win recovery and allows a new scene',async t=>{
@@ -86,7 +90,7 @@ test(
     assert.match(failed.error, /simulated paint failure/);
     const restarted = await service.command({ op: "gameStart", speed: 1 });
     assert.equal(restarted.ok, true, JSON.stringify(restarted));
-    assertArmedAndSyncedBeforePaint(
+    assertArmedAndMutedBeforePaint(
       await service.operations(),
       "simulatedRollback",
     );
@@ -117,7 +121,7 @@ test(
     );
     const restarted = await service.command({ op: "gameStart", speed: 1 });
     assert.equal(restarted.ok, true, JSON.stringify(restarted));
-    assertArmedAndSyncedBeforePaint(
+    assertArmedAndMutedBeforePaint(
       await service.operations(),
       "simulatedRollback",
     );
@@ -125,7 +129,7 @@ test(
 );
 
 test(
-  "a paused game reconnects with the side strip following the game and restores it when stopped",
+  "a paused game reconnects with the muted strip and restores it when stopped",
   { timeout: 15000 },
   async (t) => {
     const service = await fakeService(t);
@@ -142,13 +146,15 @@ test(
     );
     await service.configure({ present: true });
     assert.equal((await service.command({ op: "connect" })).ok, true);
-    assertArmedAndSyncedBeforePaint(
+    assertArmedAndMutedBeforePaint(
       await service.operations(),
       "simulatedDisconnect",
     );
     const resumed = await service.state();
     assert.equal(resumed.game.status, "paused");
-    assert.ok(resumed.device.state[10] > 0, "the side strip follows the paused game instead of staying dark");
+    // Side ownership 1.2.59: the owned strip stays muted while the game owns
+    // the keyboard; its fields recover through the verified journal on stop.
+    assert.equal(resumed.device.state[10], 0, "the muted strip stays dark instead of following the game");
     const lit = resumed.colors.flatMap((color, index) =>
       color === "#000000" ? [] : [index],
     );

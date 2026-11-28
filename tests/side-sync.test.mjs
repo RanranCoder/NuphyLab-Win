@@ -5,65 +5,52 @@ import { fakeService, until } from './helpers/fake-service.mjs';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const art = Array(84).fill('#123456');
 
-test('connecting agent lighting with nothing to show leaves the side strip untouched', async t => {
+// Side-light ownership 1.2.59: the strip is a leased zone. Software-owned
+// output mutes it through a verified side lease and releases it on stop;
+// the retired frame-following side-sync writes must never come back.
+test('connecting agent lighting mutes the side strip and never follows the frame', async t => {
   const s = await fakeService(t);
   await s.command({ op: 'settings', settings: { codexEnabled: true, codexLightMode: 'whole', brightness: 100 } });
   await until(s.state, v => v.playback.mode === 'agent', 'agent lighting did not start');
+  const muted = await until(
+    async () => (await s.operations()).filter(x => x.op === 'side').at(-1),
+    op => op && op.color === '#000000' && op.brightness === 0,
+    'agent lighting did not mute the side strip',
+  );
   await wait(700);
-  const state = await s.state();
-  assert.equal(state.device.state[10], 65, 'connecting must not darken the strip');
-  assert.equal(
-    (await s.operations()).filter(x => x.op === 'sideSync' || x.op === 'side').length,
-    0,
-    'no side writes may happen while the agent frame is fully dark',
-  );
+  assert.equal((await s.operations()).filter(x => x.op === 'sideSync').length, 0, 'frame-following side writes are retired');
   await s.configure({ tasks: [{ id: 'a', status: 'running' }] });
-  await until(
-    async () => (await s.operations()).filter(x => x.op === 'sideSync').at(-1),
-    op => op && op.color === '#304ffe',
-    'a running task never reached the side strip',
-    8000,
-  );
+  await wait(1200);
+  const ops = (await s.operations()).filter(x => x.op === 'side');
+  assert.equal(ops.at(-1).color, muted.color, 'task colours stay off the muted strip');
 });
 
-test('agent lighting follows the side strip to the task colour instead of muting it', async t => {
+test('agent lighting mutes the strip and Off restores the original side configuration', async t => {
   const s = await fakeService(t, { tasks: [{ id: 'a', status: 'running' }] });
   await s.command({ op: 'settings', settings: { codexEnabled: true, codexSelectedPulse: false, brightness: 100 } });
-  const synced = await until(
-    async () => (await s.operations()).filter(x => x.op === 'sideSync').at(-1),
-    op => op && op.color === '#304ffe',
-    'agent status colour never reached the side strip',
-    8000,
+  await until(
+    async () => (await s.operations()).filter(x => x.op === 'side').at(-1),
+    op => op && op.color === '#000000' && op.brightness === 0,
+    'agent lighting did not mute the side strip',
   );
-  assert.ok(synced.brightness > 0, 'the synced strip stays lit');
-  assert.equal(
-    (await s.operations()).filter(x => x.op === 'side' && x.color === '#000000' && x.brightness === 0).length,
-    0,
-    'connecting agent lighting must not mute the side strip',
-  );
-  await s.command({ op: 'stop' });
-  const stopped = await s.state();
-  assert.equal(stopped.device.state[10], 65, 'stopping restores the original side brightness');
-  // An enabled AI mode resumes ownership after an explicit stop, so the
-  // keyboard keeps its "restore pending" journal until the mode is disabled.
-  assert.equal(stopped.device.recoveryPending, stopped.playback.mode === 'agent');
+  assert.equal((await s.operations()).filter(x => x.op === 'sideSync').length, 0, 'frame-following side writes are retired');
+  assert.equal((await s.state()).device.state[10], 0, 'the owned strip stays muted');
+  await s.command({ op: 'agentMode', source: 'codex', enabled: false });
+  await until(s.state, v => v.device.state[10] === 65, 'Off did not restore the original side strip');
+  assert.equal((await s.state()).device.state[10], 65, 'Off restores the original side brightness');
 });
 
-test('static artwork syncs the side strip and repeats without extra writes', async t => {
+test('static artwork leaves the side strip untouched and stop keeps its configuration', async t => {
   const s = await fakeService(t);
   await s.command({ op: 'settings', settings: { autoConnect: false, codexEnabled: false, brightness: 100 } });
   await s.command({ op: 'preview', colors: art });
-  await until(
-    async () => (await s.operations()).filter(x => x.op === 'sideSync').at(-1),
-    op => op && op.color === '#123456',
-    'static artwork never reached the side strip',
-  );
-  const after = (await s.operations()).filter(x => x.op === 'sideSync').length;
-  await wait(300);
-  const before = (await s.operations()).filter(x => x.op === 'sideSync').length;
-  assert.ok(before <= after, 'an unchanged frame keeps the side strip unchanged');
+  await until(s.state, v => v.playback.mode === 'static', 'preview did not start');
+  await wait(400);
+  const sides = (await s.operations()).filter(x => x.op === 'side');
+  assert.equal((await s.operations()).filter(x => x.op === 'sideSync').length, 0, 'frame-following side writes are retired');
+  assert.ok(!sides.some(x => x.color === '#123456'), 'ordinary artwork never leases the side strip');
   await s.command({ op: 'stop' });
-  assert.equal((await s.state()).device.state[10], 65, 'stop restores the original side configuration');
+  assert.equal((await s.state()).device.state[10], 65, 'stop keeps the original side configuration');
 });
 
 test('a quota colour keeps owning the strip while it is enabled', async t => {
@@ -77,7 +64,11 @@ test('a quota colour keeps owning the strip while it is enabled', async t => {
   assert.equal(
     operations.filter(x => x.op === 'sideSync').length,
     0,
-    'sync stays idle while quota owns the strip',
+    'frame-following side writes are retired',
+  );
+  assert.ok(
+    operations.filter(x => x.op === 'side' && x.color === '#6f9e85').length > 0,
+    'the quota colour keeps its verified side lease',
   );
   await s.command({ op: 'stop' });
 });

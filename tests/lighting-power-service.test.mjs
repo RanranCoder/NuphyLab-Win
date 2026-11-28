@@ -71,19 +71,17 @@ test('whole keyboard duration blacks main and side lights, survives language cha
  // Verify the observable result instead of racing that intermediate state.
  const asleep=await until(s.state,v=>v.lightPower.sleeping&&v.colors.every(c=>c==='#000000'),'duration did not switch off');
  assert.ok(asleep.colors.every(c=>c==='#000000'));
- // Windows drives the sleep blackout through the linked side-sync write.
- assert.equal((await s.operations()).filter(o=>o.op==='sideSync').at(-1).brightness,0);
+ // Whole-keyboard sleep blacks the side strip through the muted lease too.
+ assert.equal((await s.state()).device.state[10],0,'sleep mutes the side strip');
+ assert.ok(!(await s.operations()).some(o=>o.op==='sideSync'),'frame-following side writes are retired');
  await s.command({op:'settings',settings:{language:'en'}});
  assert.equal((await s.state()).lightPower.sleeping,true);
  await s.command({op:'lightActivity'});assert.equal((await s.state()).lightPower.sleeping,true);
  await s.command({op:'lightWake'});
  const awake=await until(s.state,v=>v.colors[0]==='#123456','wake did not restore artwork');
  assert.equal(awake.lightPower.sleeping,false);
- // Windows keeps the side strip linked to the painted frame: after the wake
- // the linked sync relights it with the restored artwork colour.
- const lastSync=(await s.operations()).filter(o=>o.op==='sideSync').at(-1);
- assert.equal(lastSync.color,'#123456');
- assert.ok(lastSync.brightness>0,'wake relights the side strip with the artwork colour');
+ // Waking releases the sleep lease and restores the original side strip.
+ await until(s.state,v=>v.device.state[10]===65,'wake did not restore the side strip');
  const saved=JSON.parse(await readFile(s.dataDir+'/library.json','utf8'));
  assert.equal(saved.settings.language,'en');assert.equal(saved.settings.lightDurationMs,1000);
 });

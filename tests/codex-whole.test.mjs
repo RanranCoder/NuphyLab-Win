@@ -46,7 +46,7 @@ test('whole mode and task choice persist independently and tracking retains six 
  adapter.track(['a','b','c','d','e','f','seventh']);assert.equal(adapter.trackedIds.length,7);
 });
 
-test('service follows a task outside six slots, reacts to status changes, preserves the drawing and yields to games',{skip:process.platform==='win32'?'Win 侧灯当前跟随画面（B3 契约），S5 切换侧灯所有权模型后恢复':false},async t=>{
+test('service follows a task outside six slots, reacts to status changes, preserves the drawing and yields to games',async t=>{
  const tasks=Array.from({length:7},(_,i)=>task('task-'+i));const s=await fakeService(t,{tasks});
  const sidebar=[...(await s.state()).settings.sidebarFeatures,'game'];
  assert.equal((await s.command({op:'settings',settings:{sidebarFeatures:sidebar}})).ok,true);

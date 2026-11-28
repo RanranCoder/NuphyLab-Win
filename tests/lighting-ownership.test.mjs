@@ -27,9 +27,11 @@ for(const [name,start] of Object.entries(modes)) test(`Codex preserves ordinary 
   assert.equal(state.colors[1],'#304ffe');assert.equal(state.colors[2],'#00ff4c');
   if(name==='drawing')assert.deepEqual(state.colors.slice(13),drawing.slice(13));
   if(!ordinary){assert(state.colors.slice(13).every(c=>c==='#000000'));}
-  // Windows links the side strip to the painted frame instead of muting it,
-  // so the strip stays on the keyboard's own lighting (65) in these modes.
-  assert.ok(state.device.state[10] > 0,'the side strip follows the linked mode instead of staying dark');
+  // Side ownership 1.2.59: Codex ownership mutes the leased strip while it
+  // renders an overlay; an editor-owned static/animation work keeps it.
+  const editorKeepsStrip = name==='drawing' || name==='animation';
+  assert.ok(state.device.state[10] === (editorKeepsStrip ? 65 : 0),
+    editorKeepsStrip ? 'the editor work keeps its side strip' : 'Codex ownership mutes the side strip');
   // An internal content stop clears the background/capture but keeps the AI
   // mode. Stale packets from that stopped source cannot take its lights back.
   await s.command({op:'stop'});

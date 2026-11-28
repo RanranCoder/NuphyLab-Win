@@ -12,10 +12,9 @@ test("native trigger waits black, paints exactly three pulses, and remains armed
   let state = await service.state();
   assert.equal(state.trigger.monitor, "global");
   assert.deepEqual(state.colors, blank());
-  // Windows links the side strip to the painted frame instead of muting it:
-  // triggerArm's muting is a no-op there and quota never owns the strip in
-  // trigger mode, so the strip keeps the keyboard's own lighting (65).
-  assert.equal(state.device.state[10], 65);
+  // Side ownership 1.2.59: armed trigger output mutes the leased strip, and
+  // quota never owns it in trigger mode.
+  assert.equal(state.device.state[10], 0);
   const before = (await service.operations()).length;
   await service.configure({ trigger: 1 });
   await until(service.state, s => s.trigger.flashing, "native event did not start flash");
@@ -28,7 +27,7 @@ test("native trigger waits black, paints exactly three pulses, and remains armed
   assert.equal(state.playback.playing, false);
   assert.equal(state.playback.mode, "trigger");
   assert.deepEqual(state.colors, blank());
-  assert.ok(state.device.state[10] > 0, "the strip keeps the linked flash colour during the black wait");
+  assert.ok(state.device.state[10] === 0, "the strip stays muted during the black wait");
   await service.configure({ trigger: 3 });
   await until(service.state, s => s.trigger.flashing, "second completed session did not retrigger");
   assert.equal((await service.command({ op: "triggerStop" })).ok, true);

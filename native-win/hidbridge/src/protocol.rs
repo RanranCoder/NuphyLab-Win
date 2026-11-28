@@ -222,6 +222,25 @@ pub fn states_match(expected: &[u8], observed: &[u8], firmware: &[u8]) -> bool {
     })
 }
 
+// The full comparator stays available for exact snapshot comparisons;
+// writes/restoration verify the fields this application actually owns.
+// AIRLINK's 22-byte D5 exposes keyboard-owned preset extension bytes (17..22)
+// and 1.0.23.6/AIRLINK mirror the preset shape at byte 5: both stay live.
+pub fn owned_state_matches(expected: &[u8], observed: &[u8], firmware: &[u8]) -> bool {
+    let Some(length) = state_length(firmware) else { return false };
+    if expected.len() != length || observed.len() != length {
+        return false;
+    }
+    let mut owned_target = expected.to_vec();
+    if length == 22 {
+        owned_target[17..22].copy_from_slice(&observed[17..22]);
+    }
+    if has_air_preset_aliases(firmware) {
+        owned_target[5] = observed[5];
+    }
+    states_match(&owned_target, observed, firmware)
+}
+
 pub fn checksum(bytes: &[u8]) -> u8 {
     bytes[4..].iter().fold(0u8, |acc, &b| acc.wrapping_add(b))
 }

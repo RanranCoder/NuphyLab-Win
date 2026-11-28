@@ -617,7 +617,6 @@ async function output(input) {
     // Equal colours can still represent different task identities.
     publishAgentOutput(source, nextCodexSlots, nextClaudeSlots, true);
     if (!wakeFrame) wakeReleasePending = null;
-    await syncSideFrame(logicalColors);
     return;
   }
   const painted=await hardware.paint(out, {brightness});
@@ -635,7 +634,6 @@ async function output(input) {
   frameTimes.push(now);
   frameTimes = frameTimes.filter((t) => now - t < 2000);
   playback.fps = Math.round((frameTimes.length / 2) * 10) / 10;
-  await syncSideFrame(logicalColors);
 }
 function publishAgentOutput(source, codexSlots, claudeSlots, reusedCommittedFrame = false) {
   if (!source || !lastCommittedWire) { agentOutputReceipt = null; return; }
@@ -648,8 +646,6 @@ function publishAgentOutput(source, codexSlots, claudeSlots, reusedCommittedFram
 function invalidateLightingCache({preserveSide = false} = {}) {
   previewColors = blank();
   if (!preserveSide) gameSideMuted = false;
-  sideSync.bucket = null;
-  sideSync.at = -Infinity;
   lastQuotaColor = null;
   quotaChanged = -Infinity;
   lastFrame = "";
@@ -878,12 +874,9 @@ async function updateSide(args,agent=false) {
 }
 async function muteGameSide() {
   if (gameSideMuted) return;
-  // Windows keeps the side strip linked to the painted frame instead of
-  // muting it (see the side-sync contract and tests). The verified
-  // connection-wake transaction claims side ownership directly in
-  // beginConnectionWake; its release path restores the retained lighting
-  // through restoreGameSide below.
-  if (process.platform === 'win32') return;
+  // Mac/Win 1.2.59 side-light ownership: software-owned main output mutes the
+  // strip through the verified side lease; the release path restores the
+  // retained lighting through restoreGameSide below.
   await updateSide({ color: "#000000", brightness: 0 });
   gameSideMuted = true;
   lastQuotaColor = null;
@@ -894,60 +887,6 @@ async function restoreGameSide() {
   gameSideMuted = false;
   lastQuotaColor = null;
   quotaChanged = -Infinity;
-}
-// Side-light linkage: the side strip follows the painted frame instead of being
-// muted while software owns the keyboard. The strip is a whole zone (static
-// mode, one colour, one brightness), so each throttled update paints the
-// frame's average lit colour at a brightness that tracks the frame's luma.
-// Writes ride the same serialized hardware queue as paint and stay best-effort:
-// a failed sync is retried on a later frame, never rolled back.
-const sideSync = { bucket: null, at: -Infinity };
-const SIDE_SYNC_INTERVAL = 600;
-function frameSideTarget(out) {
-  let r = 0, g = 0, b = 0, lit = 0;
-  for (const color of out) {
-    if (!color || color === "#000000") continue;
-    r += parseInt(color.slice(1, 3), 16);
-    g += parseInt(color.slice(3, 5), 16);
-    b += parseInt(color.slice(5, 7), 16);
-    lit++;
-  }
-  // No lit pixels means nothing to link; the caller decides whether the
-  // darkness is an explicit blackout or the board's own lighting showing.
-  if (!lit) return null;
-  const average = [r, g, b].map((v) => Math.round(v / lit));
-  const luma = (0.2126 * average[0] + 0.7152 * average[1] + 0.0722 * average[2]) / 255;
-  const base = store.data.settings.brightness ?? 70;
-  const brightness = Math.min(100, Math.max(10, Math.round(base * (0.35 + 0.65 * luma))));
-  return { color: "#" + average.map((v) => v.toString(16).padStart(2, "0")).join(""), brightness };
-}
-async function syncSideFrame(out) {
-  try {
-    if (!hardware.state.connected || !hardware.state.armed) return;
-    // Quota ownership follows the quota feature's own contract: whenever the
-    // mode allows quota writes, the strip stays quota-owned even while a cadence
-    // window or missing data defers the next colour. Quota restores the strip
-    // itself; game, trigger, audio and agent modes hand the strip to the sync.
-    const quotaAllowed = !["game", "trigger", "audio", "agent"].includes(playback.mode);
-    if (store.data.settings.quotaSideEnabled && quotaAllowed) return;
-    let target = frameSideTarget(out);
-    if (!target) {
-      // An all-dark frame has nothing to link: leave the board's own side
-      // lighting showing through instead of killing the strip. Only the
-      // explicit sleep blackout may write darkness to the strip.
-      if (!lightPower.sleeping) return;
-      target = { color: "#000000", brightness: 0 };
-    }
-    const bucket = target.color + "/" + Math.round(target.brightness / 10);
-    if (bucket === sideSync.bucket) return;
-    if (performance.now() - sideSync.at < SIDE_SYNC_INTERVAL) return;
-    const result = await hardware.request("sideSync", target);
-    if (result.state) hardware.state.state = result.state;
-    sideSync.bucket = bucket;
-    sideSync.at = performance.now();
-  } catch {
-    sideSync.bucket = null;
-  }
 }
 function queueDisabledAgentOutput({whole = playback.mode==='agent'} = {}) {
   const scope={session:hardware.state.connectionSessionId,epoch:hardware.transportEpoch,profile:hardware.state.lightingProfile??0};
