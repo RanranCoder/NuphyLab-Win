@@ -165,8 +165,8 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 |---|---|---|---|---|
 | S1 | shared 层 + 新预设/Bad Apple | 已完成 | 4f0c95f | sidebar-migration 提前并入 |
 | S2 | server 层（cohort/侧灯租约/语言/侧栏清理） | 已完成 | 见 S2 提交 | 侧灯模型测试移交 S5 |
-| S3 | UI 层 22 新 + 接线 | 已完成 | 见 S3 提交 | 桥 shim 占位拒绝；settings-about-updates.test 已恢复 |
-| S4 | 固件 2.0.0.7（HIDBridge） | 未开始 | | 静态比对为主 |
+| S3 | UI 层 22 新 + 接线 | 已完成 | c179e8b | 桥 shim 占位拒绝；settings-about-updates.test 已恢复 |
+| S4 | 固件 2.0.0.7（HIDBridge） | 已完成 | 见 S4 提交 | F4 键位租约不移植（macOS 专属） |
 | S5 | 侧灯状态模式（HIDBridge journal） | 未开始 | | 需先切换侧灯所有权模型（含 S2 移交测试） |
 | S6 | 语音输入 Win 原生 | 未开始 | | |
 | S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 未开始 | | |
@@ -192,6 +192,12 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 - 完成内容：UI 层 22 个新文件 + 34 个 47/59 无差异文件直拷；App.tsx/AudioPanel.tsx/Settings.tsx 三方合并（App 2 处、AudioPanel 融合 Win screenMode 条件标题与 Mac voice-control 属性、Settings 2 处冲突融合 Win 外观行与 Mac languagePreference 三选项）；ui/index.html 采用 Mac 1.2.59 版；assets/voice-input/ 两文件 LF 归一化后直拷；webview.rs 桥 shim 注册 9 个新消息名并以 reply_error 占位拒绝（dockScenes/voiceInput/voiceControl/colorPicker/keyBuddy/desktopTools/assistTools/screenReplay/mySelectionCommands，S6/S7/S8 接线前统一提示「即将提供」）；测试 9 个新拷 + settings-about-updates.test 恢复（S2 移交）
 - 验证：npm test 1014 项（988 过 / 0 确定性失败 / 2 已知 flake / 24 跳过）/ build:ui 过 / cargo check 过
 - 偏离计划：①app-draft-protection.test.mjs 在 1.2.59 差异清单（M）但初次漏拷，已补 Mac 1.2.59 版——Mac 将 open 路径从「先 stop 后 play」改为「open 直接 play、仅 new 发 stop」，测试语义同步（stop failure→output failure、pending stop→pending play 等 11 行）②function-key-recovery-ui 测试补 ./FirmwareManagement mock（Device.tsx 新增固件管理导入）③lighting-preferences-ui/agent-audio-workspace 补 Mac 1.2.59 自身缺失的 mock（AppUpdate/useAgentPreviewFit/screen-ambient stub）④App.tsx S1 临时防护（手工保留 codexKeys import）被 S3 正式接线取代⑤settings-about-updates 语言选项断言按 value 过滤后取前 3 项（Win 外观行的 system 选项 value 相同）⑥已知 flake：connection-wake-service 2 个（playing 1800ms 计时窗口 + ECONNREFUSED 127.0.0.1，单跑 72/72 全过，与 B7d 记录一致）
+
+### S4 执行记录（2026-11-28）
+- 完成内容：HIDBridge 2.0.0.7（AIRLINK）固件支持——protocol.rs 新增 is_air_link_firmware（exact [0,0,2,0xaa,7,0]）/has_air_preset_aliases/stable_air_link_main_color/require_restorable_main_color（AIRLINK_ORIGINAL_MODE_UNVERIFIED、AIRLINK_COLOR_RESTORE_UNVERIFIED），state_length AIRLINK→22 字节、supports_per_key AIRLINK 直通、states_match 侧灯 palette 豁免改用 alias；device.rs write_state_verified 前置主色可恢复校验、ensure_backup 原始状态 original 校验、2 处 exact_main_color_input 条件改 has_air_preset_aliases；selftest.rs 新增 test_air_link_color_guard（7 场景：unstableArm/unstableWake/customOriginal 拒绝接管零写入 + side fail-closed + stableRed/Cyan/Yellow 完整 arm→restore 往返）；capabilities.sideWholeZone 已就绪（Win device.rs 既有）
+- 静态比对结论：Mac 1.2.59 HIDBridge.swift 747 行改动中，S4 范围 = S4 enum 8 处 + writeStateVerified 前置校验；其余（LightingBackup.sideOnly schema 2、ensureBackup/setSide/restoreSide/restore 的 expectedProfile 重构、ensureBackup retained 分支校验、restore 内 requireRestorableMainColor）归 S5；F4 功能键租约与 isKnownAirFunctionKeyUpgrade 升级恢复（verifyFunctionKeyTransaction/writeFunctionKey 重排、preview checks 放宽、audit firmwareUpgrade 字段）为 macOS 键位映射专属，Win ops 层以 UNSUPPORTED 拒绝（既有），不移植
+- 验证：cargo test 10/10 过（含新 self-test 场景）；npm test 侧 tests/firmware、firmware-onboarding、official-driver-url 已随 S3 全量通过
+- 偏离计划：①F4 键位租约/升级恢复整块不移植（Windows 无 macOS 键位映射，selftest 未移植 testAirLinkKeyRecovery 18 场景）②Win 无 HIDBridge armConnectionWake（连接唤醒准备在 server 层），selftest 的 wake 场景用普通 arm 覆盖同一 ensure_backup 守卫③retainedWake/retainedRestore 两个 journal 场景随 S5 的 ensure_backup/restore 重构落地④side 场景语义差异：Win S4 对不确定主色的侧灯接管 fail-closed 拒绝（Mac 1.2.59 side-only lease 允许），S5 引入 sideOnly lease 后对齐⑤expectedProfile 参数族（JSONServer 层 armConnectionWake/acquireBoardSleepLease/side/restore）随 S5 落地
 
 ```
 ### S1 执行记录（日期）

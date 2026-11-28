@@ -10,14 +10,56 @@ pub const LED_COUNT_LENGTH: usize = 1;
 pub const ALLOWED_COMMANDS: [u8; 10] = [0xa0, 0xa1, 0xb1, 0xb2, 0xb3, 0xd1, 0xd2, 0xd5, 0xd6, 0xd8];
 
 pub fn state_length(firmware: &[u8]) -> Option<usize> {
+    // AIRLINK (2.0.0.7) changes the wireless transport and USB serial, not the
+    // S4 USB routes. Exact 2.0.0.7 only: official binary + live qualification.
+    if is_air_link_firmware(firmware) {
+        return Some(22);
+    }
     if firmware.len() != 8 || firmware[3] != 0xaa || firmware[2] != 1 || firmware[4] != 6 || firmware[5] != 0 {
         return None;
     }
     Some(if firmware[1] > 0 || firmware[0] >= 17 { 22 } else { 17 })
 }
 
+pub fn is_air_link_firmware(firmware: &[u8]) -> bool {
+    firmware.len() == 8 && firmware[..6] == [0, 0, 2, 0xaa, 7, 0]
+}
+
+// 1.0.23.6 and the reviewed AIRLINK upgrade both mirror the keyboard-owned
+// preset shape at byte 5; their D5 main colour follows the byte-HSV model.
+pub fn has_air_preset_aliases(firmware: &[u8]) -> bool {
+    (firmware.len() >= 6 && firmware[..6] == [23, 0, 1, 0xaa, 6, 0]) || is_air_link_firmware(firmware)
+}
+
 pub fn supports_per_key(firmware: &[u8]) -> bool {
-    state_length(firmware).is_some() && (firmware[1] > 0 || firmware[0] >= 16)
+    is_air_link_firmware(firmware)
+        || (state_length(firmware).is_some() && (firmware[1] > 0 || firmware[0] >= 16))
+}
+
+// AIRLINK activity can expose either the raw RGB cache or the HSV reconstruction
+// on D5. Only invariant colours have identical meaning in both representations.
+pub fn stable_air_link_main_color(state: &[u8], firmware: &[u8]) -> bool {
+    if !is_air_link_firmware(firmware) || state.len() != 22 {
+        return true;
+    }
+    let color: [u8; 3] = [state[6], state[7], state[8]];
+    main_color_readback(&color) == color
+}
+
+pub fn require_restorable_main_color(state: &[u8], firmware: &[u8], original: bool) -> Result<()> {
+    if original && is_air_link_firmware(firmware) && state.first() == Some(&21) {
+        return Err(failure(
+            "AIRLINK_ORIGINAL_MODE_UNVERIFIED",
+            "请先在 NuPhyIO 选择一种原厂背光灯效；当前自定义灯效的亮度尚不能可靠恢复。侧灯仍可使用。",
+        ));
+    }
+    if !stable_air_link_main_color(state, firmware) {
+        return Err(failure(
+            "AIRLINK_COLOR_RESTORE_UNVERIFIED",
+            "当前固件的这组主灯颜色尚不能可靠恢复。可使用侧灯模式，或在 NuPhyIO 将主灯颜色设为白色后再启用背光。",
+        ));
+    }
+    Ok(())
 }
 
 pub fn rendered_custom_byte(value: u8, index: usize, firmware: &[u8]) -> u8 {
@@ -170,9 +212,9 @@ pub fn states_match(expected: &[u8], observed: &[u8], firmware: &[u8]) -> bool {
     // Official Air75 V3 1.0.16.6: both D6 dispatch tables skip offsets 5 and
     // 13; D5 leaves these palette-index slots unpopulated. Every other byte
     // remains strict. 1.0.23.6 D5 mirrors shape at offset 5 but still never
-    // populates offset 13.
+    // populates offset 13; the reviewed AIRLINK upgrade keeps the same shape.
     let unused_palette_slots = firmware[..6] == [0x10, 0, 1, 0xaa, 6, 0];
-    let unused_side_palette = firmware[..6] == [23, 0, 1, 0xaa, 6, 0];
+    let unused_side_palette = has_air_preset_aliases(firmware);
     expected.iter().enumerate().all(|(i, &e)| {
         (unused_palette_slots && (i == 5 || i == 13))
             || (unused_side_palette && i == 13)

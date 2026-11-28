@@ -400,6 +400,9 @@ impl Air75Device {
             return Err(failure("UNVERIFIED_FIRMWARE", "此固件未通过逐键灯效能力检查，请检查固件或更新 NuPhyLab。"));
         }
         let state = self.read_state()?;
+        // AIRLINK originals must be recoverable before any takeover: the board's
+        // main colours are only writable while their readback stays exact.
+        protocol::require_restorable_main_color(&state, &self.firmware, true)?;
         let captured_profile = self.lighting_profile;
         if state[9] > 4 {
             return Err(failure("UNSUPPORTED_SIDE_MODE", "The current side mode is outside the five stock modes; no configuration was changed."));
@@ -448,10 +451,14 @@ impl Air75Device {
     }
 
     fn write_state_verified(&mut self, state: &[u8]) -> Result<()> {
+        // AIRLINK D5 can expose either raw RGB cache or HSV reconstruction.
+        // Only invariant colors have identical meaning in both paths. Preserve
+        // exact verification, and refuse unsupported originals before takeover.
+        protocol::require_restorable_main_color(state, &self.firmware, false)?;
         self.verify_lighting_profile_for_write()?;
         let current = self.read_state()?;
         let mut payload = protocol::state_write_payload(state, &current, &self.firmware)?;
-        if self.firmware[..6] == [23, 0, 1, 170, 6, 0] {
+        if protocol::has_air_preset_aliases(&self.firmware) {
             let input = protocol::exact_main_color_input(&state[6..9])?;
             payload[6..9].copy_from_slice(&input);
         }
@@ -631,7 +638,7 @@ impl Air75Device {
         }
         self.mutation_attempted = true;
         let mut payload = protocol::state_write_payload(&state, &current, &self.firmware)?;
-        if self.firmware[..6] == [23, 0, 1, 170, 6, 0] {
+        if protocol::has_air_preset_aliases(&self.firmware) {
             let input = protocol::exact_main_color_input(&state[6..9])?;
             payload[6..9].copy_from_slice(&input);
         }

@@ -45,6 +45,7 @@ pub fn run() -> Result<usize> {
     test_colors(&check)?;
     test_firmware_upgrade_lifecycle(&check)?;
     test_side_sync(&check)?;
+    test_air_link_color_guard(&check)?;
     test_input_hooks(&check)?;
     test_typing(&check)?;
     Ok(check.count.get())
@@ -665,6 +666,135 @@ fn test_side_sync(check: &Check) -> Result<()> {
         check.ok(device.shutdown(), "side sync session shuts down restored")?;
     }
     std::fs::remove_dir_all(&dir).ok();
+    Ok(())
+}
+
+/// Ported from HIDBridge.swift's testAirLinkColorGuard (firmware 2.0.0.7).
+/// AIRLINK D5 can expose either the raw RGB cache or the HSV reconstruction;
+/// only invariant main colours restore exactly in both branches. An uncertain
+/// original must refuse every takeover before any write. Win's connection-wake
+/// preparation lives in the server layer, so the wake scenario exercises the
+/// shared ensure-backup guard through ordinary arm. The side takeover stays
+/// fail-closed here until S5 introduces Mac's side-only lease.
+fn test_air_link_color_guard(check: &Check) -> Result<()> {
+    use std::cell::RefCell;
+    const FIRMWARE: [u8; 8] = [0, 0, 2, 0xaa, 7, 0, 0, 0];
+    struct Board {
+        state: Vec<u8>,
+        palette: Vec<u8>,
+        writes: usize,
+    }
+    impl Board {
+        fn exchange(&mut self, frame: &[u8; REPORT_SIZE]) -> Result<[u8; REPORT_SIZE]> {
+            let command = frame[1];
+            let length = frame[4] as usize;
+            let address = frame[5] as usize | (frame[6] as usize) << 8;
+            let payload: Vec<u8> = match command {
+                0xa1 => FIRMWARE.to_vec(),
+                0xa0 => vec![0, 8, 4, 6, 16, 2, 0, 0],
+                0xd1 => vec![104],
+                0xd5 => self.state.clone(),
+                0xd2 => {
+                    let mut rgb = protocol::rendered_custom_colors(&self.palette, &FIRMWARE);
+                    rgb.resize(312, 0);
+                    rgb[address..address + length].to_vec()
+                }
+                0xd6 => {
+                    self.writes += 1;
+                    let payload = frame[8..8 + length].to_vec();
+                    self.state[address..address + length].copy_from_slice(&payload);
+                    if address <= 6 && address + length >= 9 {
+                        // AIRLINK D5 switches between the raw cache and the HSV
+                        // reconstruction; quantize like the firmware's D5 does.
+                        let quantized = protocol::main_color_readback(&self.state[6..9]);
+                        self.state[6..9].copy_from_slice(&quantized);
+                    }
+                    payload
+                }
+                0xd8 => {
+                    self.writes += 1;
+                    let payload = frame[8..8 + length].to_vec();
+                    for index in (0..length).step_by(4) {
+                        let start = payload[index] as usize * 3;
+                        self.palette[start..start + 3].copy_from_slice(&payload[index + 1..index + 4]);
+                    }
+                    payload
+                }
+                _ => return Err(failure("SELF_TEST", "Unexpected color-guard command")),
+            };
+            if payload.len() != length {
+                return Err(failure("SELF_TEST", "Incorrect color-guard response length"));
+            }
+            let mut reply = [0u8; REPORT_SIZE];
+            reply[0] = 0xaa;
+            reply[1] = command;
+            reply[4..8].copy_from_slice(&frame[4..8]);
+            reply[8..8 + length].copy_from_slice(&payload);
+            reply[3] = protocol::checksum(&reply);
+            Ok(reply)
+        }
+    }
+    for (name, color, mode) in [
+        ("unstableArm", [64u8, 0, 14], 6u8),
+        ("unstableWake", [86, 15, 0], 6),
+        ("customOriginal", [255, 255, 255], 21),
+        ("side", [64, 0, 14], 6),
+        ("stableRed", [64, 0, 0], 6),
+        ("stableCyan", [0, 128, 128], 6),
+        ("stableYellow", [255, 255, 0], 6),
+    ] {
+        let dir = temp_dir("nuphylab-airlink-color-test");
+        let mut state = vec![6u8, 1, 2, 0, 0, 0, 0, 0, 0, 4, 60, 2, 1, 0, 255, 0, 0, 0, 255, 0, 0, 2];
+        state[6..9].copy_from_slice(&color);
+        state[0] = mode;
+        let original = state.clone();
+        let board = std::rc::Rc::new(RefCell::new(Board { state: original.clone(), palette: vec![0; 252], writes: 0 }));
+        let journals = LightingJournals::new(dir.join("original.json"));
+        let exchange_board = std::rc::Rc::clone(&board);
+        let device = RefCell::new(Air75Device::new_test(
+            journals.legacy_url.clone(),
+            Box::new(move |frame| exchange_board.borrow_mut().exchange(frame)),
+        ));
+        {
+            let mut device = device.borrow_mut();
+            device.connect()?;
+            let refused = |error: crate::error::BridgeError, code: &str, why: &str, check: &Check| -> Result<()> {
+                check.ok(error.code == code, why)?;
+                Ok(())
+            };
+            match name {
+                "unstableArm" => match device.arm() {
+                    Err(error) => refused(error, "AIRLINK_COLOR_RESTORE_UNVERIFIED", "an uncertain arm original refuses takeover", check)?,
+                    Ok(_) => return Err(failure("SELF_TEST", "an uncertain arm original was accepted")),
+                },
+                "unstableWake" => match device.arm() {
+                    Err(error) => refused(error, "AIRLINK_COLOR_RESTORE_UNVERIFIED", "an uncertain wake original refuses takeover", check)?,
+                    Ok(_) => return Err(failure("SELF_TEST", "an uncertain wake original was accepted")),
+                },
+                "customOriginal" => match device.arm() {
+                    Err(error) => refused(error, "AIRLINK_ORIGINAL_MODE_UNVERIFIED", "a custom AIRLINK original refuses takeover", check)?,
+                    Ok(_) => return Err(failure("SELF_TEST", "a custom AIRLINK original was accepted")),
+                },
+                "side" => match device.set_side([24, 40, 56], 15) {
+                    Err(error) => refused(error, "AIRLINK_COLOR_RESTORE_UNVERIFIED", "side takeover stays fail-closed before the S5 side-only lease", check)?,
+                    Ok(_) => return Err(failure("SELF_TEST", "side takeover accepted an uncertain main colour")),
+                },
+                _ => {
+                    device.arm()?;
+                    device.restore()?;
+                    check.ok(
+                        board.borrow().state == original && !device.recovery_pending(),
+                        "a stable non-gray colour restores the exact state in either D5 branch",
+                    )?;
+                }
+            }
+            if !matches!(name, "stableRed" | "stableCyan" | "stableYellow") {
+                check.ok(board.borrow().writes == 0, "an uncertain original causes zero D6/D8 writes")?;
+                check.ok(board.borrow().state == original, "an uncertain original leaves the board untouched")?;
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
     Ok(())
 }
 
