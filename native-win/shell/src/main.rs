@@ -7,6 +7,7 @@ mod audio;
 mod assist;
 mod autostart;
 mod capture;
+mod colorpicker;
 mod dragconvert;
 mod hotkey;
 mod https;
@@ -88,6 +89,12 @@ pub enum UserEvent {
     /// The installer is verified and staged: run the graceful-quit chain and
     /// hand over to Inno Setup after the worker exits.
     UpdateInstallReady { setup: String },
+    /// Color Picker windows and state pushes (worker thread → UI): the loupe
+    /// overlay, the copied-color notice and page state refreshes.
+    ColorPickerOverlay { show: bool },
+    ColorPickerNotice { show: bool, hex: String, english: bool },
+    ColorPickerChanged,
+    ColorPickerRecordTimeout { session: String },
 }
 
 #[derive(Default)]
@@ -277,6 +284,7 @@ fn begin_terminate(
     drag_hook: &mut dragconvert::trigger::DragHook,
     selection_hook: &mut selection::hook::SelectionHook,
     voice_hook: &mut voiceinput::hotkeys::VoiceHook,
+    picker_hook: &mut colorpicker::hotkeys::PickerHook,
     worker_slot: &WorkerSlot,
     worker_exited: &Arc<AtomicBool>,
     webview_slot: &Rc<RefCell<Option<WebView>>>,
@@ -302,6 +310,7 @@ fn begin_terminate(
     drag_hook.stop();
     selection_hook.stop();
     voice_hook.stop();
+    picker_hook.stop();
     if let Some(webview) = webview_slot.borrow().as_ref() {
         let _ = webview.evaluate_script(
             "window.__AIR_EXITING__ = true; window.dispatchEvent(new Event('nuphylab:shutdown'));",
@@ -526,8 +535,15 @@ fn main() {
         selection: selection_core.clone(),
         hotkeys: hotkeys.clone(),
     });
-    let voice = voiceinput::spawn(&data_dir, log.clone(), proxy.clone(), conflicts);
+    let voice = voiceinput::spawn(&data_dir, log.clone(), proxy.clone(), conflicts.clone());
     let mut voice_hook = voiceinput::hotkeys::VoiceHook::new(voice.hook_runtime.clone());
+
+    // 取色器: shortcut hook + worker + the magnifier loupe and notice windows
+    // (the loupe owns the resident DXGI grabber on the UI thread).
+    let picker = colorpicker::spawn(&data_dir, log.clone(), proxy.clone(), conflicts);
+    let mut picker_hook = colorpicker::hotkeys::PickerHook::new(picker.hook_runtime.clone());
+    let mut picker_loupe = colorpicker::loupe::Loupe::create(&event_loop, picker.handle.sender());
+    let mut picker_notice = colorpicker::loupe::Notice::create(&event_loop);
 
     // 我的指令: server-backed library bridge (no hooks; the smart selection
     // panel is the Windows trigger).
@@ -617,7 +633,8 @@ fn main() {
                 voice_hook.start(voice.handle.sender());
                 mycommands_handle.send(mycommands::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
                 assist_handle.send(assist::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
-                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone(), mycommands_handle.clone(), assist_handle.clone()) {
+                picker_hook.start(picker.handle.sender());
+                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone(), mycommands_handle.clone(), assist_handle.clone(), picker.handle.clone()) {
                     Ok(webview) => {
                         if devtools {
                             webview.open_devtools();
@@ -800,13 +817,46 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
             Event::UserEvent(UserEvent::AssistDone { generation, ok, text }) => {
                 assist_panel.finish(generation, ok, &text);
             }
+            // Color Picker: worker → loupe/notice windows and page refreshes.
+            Event::UserEvent(UserEvent::ColorPickerOverlay { show }) => {
+                if show {
+                    picker_loupe.show();
+                } else {
+                    picker_loupe.hide();
+                }
+            }
+            Event::UserEvent(UserEvent::ColorPickerNotice { show, hex, english }) => {
+                if show {
+                    // "#RRGGBB" → swatch channels (the worker owns the state;
+                    // parsing here keeps the notice window self-contained).
+                    let channels: Vec<u8> = hex
+                        .trim_start_matches('#')
+                        .as_bytes()
+                        .chunks(2)
+                        .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap_or(""), 16).ok())
+                        .collect();
+                    let color = if channels.len() == 3 { (channels[0], channels[1], channels[2]) } else { (0, 0, 0) };
+                    picker_notice.show(color, &hex, english);
+                } else {
+                    picker_notice.hide();
+                }
+            }
+            Event::UserEvent(UserEvent::ColorPickerChanged) => {
+                if let Some(webview) = webview_slot.borrow().as_ref() {
+                    let script = "window.dispatchEvent(new CustomEvent('nuphylab:color-picker'));".to_string();
+                    let _ = webview.evaluate_script(&script);
+                }
+            }
+            Event::UserEvent(UserEvent::ColorPickerRecordTimeout { session }) => {
+                picker.handle.send(colorpicker::Op::RecordTimeout { session });
+            }
             Event::UserEvent(UserEvent::UpdateInstallReady { setup }) => {
                 // Stage the installer, then run the graceful-quit chain: the
                 // server restores the keyboard first, the worker exits, and
                 // only then does the shell hand over to Inno Setup.
                 pending_setup = Some(setup);
                 log.append(format!("[updater] installer verified and staged; beginning graceful exit\n").as_bytes());
-                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
+                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
             }
             Event::UserEvent(UserEvent::PowerChanged { sleeping }) => {
                 // AppHost.willSleep parity: stop capture before the machine
@@ -855,7 +905,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                         }
                     }
                 }
-                TrayAction::Quit => begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy),
+                TrayAction::Quit => begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy),
             },
             Event::UserEvent(UserEvent::WorkerExited { code }) => {
                 worker_exited.store(true, Ordering::SeqCst);
@@ -927,7 +977,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                 }
             }
             Event::UserEvent(UserEvent::QaAutoQuit) => {
-                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
+                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
             }
             Event::WindowEvent { window_id, event: WindowEvent::Focused(focused), .. } if window_id == window.id() => {
                 // applicationDidBecomeActive/ResignActive parity: the editor
@@ -1120,6 +1170,37 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
             }
             Event::RedrawRequested(window_id) if window_id == assist_panel.window.id() => {
                 assist_panel.repaint();
+            }
+            // Color Picker loupe: mouse movement refreshes the sampled patch,
+            // a click confirms the pick, Esc cancels.
+            Event::WindowEvent { window_id, event: WindowEvent::CursorMoved { .. }, .. }
+                if window_id == picker_loupe.window.id() =>
+            {
+                picker_loupe.sample_at_cursor();
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::MouseInput { button: tao::event::MouseButton::Left, state: tao::event::ElementState::Pressed, .. }, .. }
+                if window_id == picker_loupe.window.id() =>
+            {
+                picker_loupe.confirm();
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::KeyboardInput { event: key_event, is_synthetic: _, .. }, .. }
+                if window_id == picker_loupe.window.id() =>
+            {
+                if key_event.state == tao::event::ElementState::Pressed && key_event.physical_key == tao::keyboard::KeyCode::Escape {
+                    picker.handle.send(colorpicker::Op::SampleCancel);
+                }
+            }
+            Event::RedrawRequested(window_id) if window_id == picker_loupe.window.id() => {
+                picker_loupe.repaint();
+            }
+            Event::RedrawRequested(window_id) if window_id == picker_notice.window.id() => {
+                picker_notice.repaint();
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. }
+                if window_id == picker_loupe.window.id() =>
+            {
+                picker_loupe.hide();
+                picker.handle.send(colorpicker::Op::SampleCancel);
             }
             Event::LoopDestroyed => {
                 if pending_save {

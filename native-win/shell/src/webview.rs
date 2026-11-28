@@ -174,14 +174,7 @@ fn reply_error(slot: &Rc<RefCell<Option<WebView>>>, id: i64, message: &str) {
 /// but their native implementations land with S7–S8. Rejecting the promise
 /// (instead of leaving it pending or absent) keeps every panel on its error
 /// path, which the UI already renders.
-const PENDING_BRIDGES: [&str; 6] = [
-    "dockScenes",
-    "voiceControl",
-    "colorPicker",
-    "keyBuddy",
-    "desktopTools",
-    "screenReplay",
-];
+const PENDING_BRIDGES: [&str; 5] = ["dockScenes", "voiceControl", "keyBuddy", "desktopTools", "screenReplay"];
 
 /// Builds the `__airReply` script for the typingSounds bridge: a resolved
 /// Promise carrying the TypingStatus object, or a rejected Promise carrying the
@@ -291,6 +284,7 @@ pub fn build(
     voice: crate::voiceinput::VoiceHandle,
     mycommands: crate::mycommands::MyCommandsHandle,
     assist: crate::assist::AssistHandle,
+    picker: crate::colorpicker::PickerHandle,
 ) -> Result<WebView, wry::Error> {
     let navigation_log = log.clone();
     let ipc_hotkeys = hotkeys.clone();
@@ -305,6 +299,7 @@ pub fn build(
     let ipc_voice = voice;
     let ipc_mycommands = mycommands;
     let ipc_assist = assist;
+    let ipc_picker = picker;
     let download_log = log.clone();
     WebViewBuilder::new()
         .with_url(url.to_string())
@@ -364,6 +359,12 @@ pub fn build(
                     // assist worker; panel/shortcut ops reject with the
                     // milestone note (screen awareness follows).
                     ipc_assist.send(crate::assist::Op::Ipc { id, values: payload });
+                }
+                "colorPicker" => {
+                    // 取色器: the picker worker answers with the full PickerState
+                    // snapshot; sampling/recording updates ride the pushed
+                    // `nuphylab:color-picker` CustomEvent.
+                    ipc_picker.send(crate::colorpicker::Op::Ipc { id, values: payload });
                 }
                 bridge if PENDING_BRIDGES.contains(&bridge) => {
                     // Placeholder rejections for the 1.2.59 panels whose native

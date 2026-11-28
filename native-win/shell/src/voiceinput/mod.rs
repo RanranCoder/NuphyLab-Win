@@ -709,19 +709,25 @@ fn key_name(vk: u16) -> String {
     .to_string()
 }
 
-/// VoiceConflictPolicy.issue parity over the Windows-native conflict sources:
-/// plain keys taken by the AI assistant slots and the smart selection chord.
-/// Pocket prefix holds use a Windows-specific model and are not compared.
-fn conflict_issue(settings: &VoiceSettings, conflicts: &Arc<ConflictContext>) -> Option<String> {
-    let ai_message = "此快捷键已用于 AI 助手，请更换语音输入快捷键。";
-    let selection_message = "此快捷键已用于智能框选，请更换其中一个快捷键。";
-    if settings.shortcut_mouse_button.is_none() && settings.shortcut_modifiers == 0 {
+/// Generic Windows-native chord-conflict sources shared by every shortcut
+/// holder: plain keys taken by the AI assistant slots and the smart selection
+/// chord. Pocket prefix holds use a Windows-specific model and are not
+/// compared. Callers pass their own copy of the two messages.
+pub fn chord_conflict(
+    key_code: u16,
+    modifiers: u64,
+    mouse_button: Option<u16>,
+    conflicts: &Arc<ConflictContext>,
+    ai_message: &str,
+    selection_message: &str,
+) -> Option<String> {
+    if mouse_button.is_none() && modifiers == 0 {
         let codex = conflicts.hotkeys.lock().unwrap();
-        if codex.bindings.iter().any(|binding| binding.vk == settings.shortcut_key_code) {
-            return Some(ai_message.into());
+        if codex.bindings.iter().any(|binding| binding.vk == key_code) {
+            return Some(ai_message.to_string());
         }
     }
-    if settings.shortcut_mouse_button.is_some() {
+    if mouse_button.is_some() {
         // The selection shortcut is a keyboard chord on Windows: no overlap.
         return None;
     }
@@ -731,7 +737,7 @@ fn conflict_issue(settings: &VoiceSettings, conflicts: &Arc<ConflictContext>) ->
         return None;
     }
     let trigger_vk = keymap::vk_from_mac(shortcut.key_code)?;
-    if trigger_vk != settings.shortcut_key_code {
+    if trigger_vk != key_code {
         return None;
     }
     // The chord's required modifiers (selection Carbon flags → MOD bits).
@@ -748,7 +754,24 @@ fn conflict_issue(settings: &VoiceSettings, conflicts: &Arc<ConflictContext>) ->
     if shortcut.modifiers & crate::selection::keys::CARBON_CMD != 0 {
         required |= hotkeys::MOD_WIN;
     }
-    (required == settings.shortcut_modifiers).then(|| selection_message.into())
+    (required == modifiers).then(|| selection_message.to_string())
+}
+
+/// VoiceConflictPolicy.issue parity over the Windows-native conflict sources:
+/// plain keys taken by the AI assistant slots and the smart selection chord.
+/// Pocket prefix holds use a Windows-specific model and are not compared.
+fn conflict_issue(settings: &VoiceSettings, conflicts: &Arc<ConflictContext>) -> Option<String> {
+    let ai_message = "此快捷键已用于 AI 助手，请更换语音输入快捷键。";
+    let selection_message = "此快捷键已用于智能框选，请更换其中一个快捷键。";
+    let mouse_button = settings.shortcut_mouse_button.map(|button| button as u16);
+    chord_conflict(
+        settings.shortcut_key_code,
+        settings.shortcut_modifiers,
+        mouse_button,
+        conflicts,
+        ai_message,
+        selection_message,
+    )
 }
 
 /// VoiceInputController.applyShortcut parity: validate, check conflicts,

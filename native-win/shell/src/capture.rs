@@ -316,6 +316,106 @@ pub fn monitor_rect_at_cursor() -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+/// Resident one-output frame grabber for the color picker loupe: one
+/// duplication pipeline held open, `AcquireNextFrame(0)` whenever the loupe
+/// repaints (a static desktop keeps serving the last copied frame from the
+/// staging texture, so sampling works without screen changes).
+pub struct Grabber {
+    pipeline: Pipeline,
+}
+
+impl Grabber {
+    /// Builds a grabber for the output that contains (x, y); falls back to
+    /// the first output.
+    pub fn new_for_point(x: i32, y: i32) -> Result<Grabber, String> {
+        unsafe {
+            let _ = CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let output = find_output_for(x, y)?;
+        match output {
+            Some(output) => unsafe {
+                let (device, context) = create_device().map_err(|e| e.to_string())?;
+                let pipeline = build_pipeline(device, context, Some(output)).map_err(|e| e.to_string())?;
+                Ok(Grabber { pipeline })
+            },
+            None => create_pipeline().map_err(|e| e.to_string()).map(|pipeline| Grabber { pipeline }),
+        }
+    }
+
+    /// Desktop-coordinate rect → RGBA pixels plus dimensions, clamped to the
+    /// duplicated output. Returns the pixel coordinates actually sampled via
+    /// the third tuple element (origin) so callers can map them back.
+    pub fn grab(&self, rect: (i32, i32, i32, i32)) -> Result<((Vec<u8>, u32, u32), (i32, i32)), String> {
+        let (rect_x0, rect_y0, rect_x1, rect_y1) = rect;
+        unsafe {
+            let desktop = self.pipeline.output_desktop;
+            let x0 = rect_x0.max(desktop.0);
+            let y0 = rect_y0.max(desktop.1);
+            let x1 = rect_x1.min(desktop.0 + self.pipeline.width as i32);
+            let y1 = rect_y1.min(desktop.1 + self.pipeline.height as i32);
+            if x1 - x0 < 1 || y1 - y0 < 1 {
+                return Err("采样区域与显示器不相交".into());
+            }
+            let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource: Option<IDXGIResource> = None;
+            match self.pipeline.duplication.AcquireNextFrame(0, &mut frame_info, &mut resource) {
+                Ok(()) => {
+                    if let Some(texture) = resource.and_then(|resource| resource.cast::<ID3D11Texture2D>().ok()) {
+                        self.pipeline.context.CopyResource(&self.pipeline.staging, &texture);
+                    }
+                    let _ = self.pipeline.duplication.ReleaseFrame();
+                }
+                Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                    // Static desktop: the staging texture still holds the last
+                    // frame, which is exactly what the loupe needs.
+                }
+                Err(error) => return Err(format!("屏幕帧获取失败：{error}")),
+            }
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.pipeline
+                .context
+                .Map(&self.pipeline.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|error| format!("屏幕帧读取失败：{error}"))?;
+            let width = (x1 - x0) as usize;
+            let height = (y1 - y0) as usize;
+            let row_pitch = mapped.RowPitch as usize;
+            let mut rgba = Vec::with_capacity(width * height * 4);
+            let pixels_ok = mapped.pData.is_null() == false && row_pitch >= self.pipeline.width * 4;
+            if pixels_ok {
+                let length = row_pitch * self.pipeline.height;
+                let pixels = std::slice::from_raw_parts(mapped.pData as *const u8, length);
+                for y in 0..height {
+                    let row = (y0 as usize + y) * row_pitch;
+                    for x in 0..width {
+                        let offset = row + (x0 as usize + x) * 4;
+                        if offset + 3 >= pixels.len() {
+                            rgba.clear();
+                            break;
+                        }
+                        // BGRA memory order.
+                        rgba.push(pixels[offset + 2]);
+                        rgba.push(pixels[offset + 1]);
+                        rgba.push(pixels[offset]);
+                        rgba.push(pixels[offset + 3]);
+                    }
+                }
+            }
+            self.pipeline.context.Unmap(&self.pipeline.staging, 0);
+            if rgba.len() < width * height * 4 {
+                return Err("屏幕数据越界".into());
+            }
+            Ok(((rgba, width as u32, height as u32), (x0, y0)))
+        }
+    }
+
+    /// Desktop bounds of the duplicated output (the loupe re-creates the
+    /// grabber when the cursor moves to another display).
+    pub fn covers(&self, x: i32, y: i32) -> bool {
+        let desktop = self.pipeline.output_desktop;
+        x >= desktop.0 && y >= desktop.1 && x < desktop.0 + self.pipeline.width as i32 && y < desktop.1 + self.pipeline.height as i32
+    }
+}
+
 /// Finds the adapter output whose desktop coordinates contain (x, y).
 fn find_output_for(x: i32, y: i32) -> Result<Option<IDXGIOutput>, String> {
     unsafe {

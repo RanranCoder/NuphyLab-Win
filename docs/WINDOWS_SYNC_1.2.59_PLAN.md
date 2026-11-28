@@ -170,7 +170,7 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 | S5 | 侧灯状态模式（HIDBridge journal） | 已完成 | 5bbc86b | B3 画面跟随废弃，切 sideOnly 所有权模型 |
 | S6 | 语音输入 Win 原生 | 已完成 | 第 1–3 批（第 3 批 abb67b7） | 第 3 批：LL 键鼠钩子/快捷键录制/冲突检查/分块转写/state 推送（file 转写，realtime 降级） |
 | S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 已完成 | 2033c65（我的指令）/ a8b36d5（剪贴板）/ 见屏幕感知提交 | 3/3 屏幕感知：DXGI 捕获+原生问答浮窗+流式提问 |
-| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 未开始 | | 回放已确认 MF 编码 |
+| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 进行中 | 见 S7b-1 提交 | 1/3 取色器已完成；回放已确认 MF 编码 |
 | S8 | Pocket 磁盘管理 + 暂存台 + KeyBuddy | 未开始 | | Win 重设计 |
 | S9 | 语言/默认侧栏/收尾发布 | 未开始 | | 版本号已确认 1.2.59 |
 
@@ -268,6 +268,17 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
   - main.rs：10 个 Assist* UserEvent + 第二个 selection::overlay 实例 + assist_panel/assist_overlay 全部 WindowEvent 路由（点击命中测试→Op、Esc 关闭、RedrawRequested 重绘）+ ServerReady 接线；Cargo.toml 加 Win32_Graphics_Dwm
 - 测试：cargo +13（screen.rs：排除匹配/枚举资格/遮罩裁剪换算（修正 local_masks 先转局部再剪裁的顺序 bug）/mask_rgba 逐像素/PNG 预算减半（噪声图实测）/scope 文案/快捷提问文案/窗口 display 拼接；panel.rs：hit-test 全矩形面板内不重叠/快捷按钮间距/列表行边界/tail 裁剪）＝shell 164；npm test 1061 项（1041 过/0 败/20 跳，与 2/3 基线持平）；build:ui 过；cargo check 零警告；壳 QA 冒烟（debug exe，AIR_STUDIO_SHELL_QA 8s 自动退出 exit 0，assist/ 目录创建正常，worker status=0）
 - 偏离计划/降级：①整屏/单窗捕获无法像 ScreenCaptureKit 那样从合成中剔除排除应用窗口→按位置涂黑遮罩（其后窗口一并遮盖，Mac masked() 语义）②无「附上画面」开关（Win 无本地 OCR，未附图即无内容可问；模型确认图片输入时恒附图）③面板文案固定中文（selection 面板先例；scope 标签/快捷提问跟随页面语言 zh/en）④窗口列表 ≤15 行不滚动（超出显示上限说明）⑤面板位置不持久化（Mac 定位刘海；Win 每次光标/区域邻位）⑥单窗捕获=窗口矩形区域捕获，被更高层窗口遮挡部分如实入镜（已按排除规则遮罩）
+
+### S7b 执行记录（2026-11-28，1/3 取色器）
+- 完成内容：
+  - 壳 colorpicker.rs（新）：LabColorPicker 状态机平价——color-picker.json {enabled, shortcuts:[{keyCode,modifiers,mouseButton?}]} Mac 文件布局（Windows VK+MOD_* 编码，R31 有序列表语义 last-wins+损坏 read_error）；membership=读 server 的 sidebar-features.json（「请先在功能中心添加取色器。」guard 平价）；桥 ops state/pick/enable/record/cancelRecording/remove（record 延迟 BridgeReply+15s 看门狗；sampling/recording 互斥「请先完成当前取色或按键录制。」）；Shortcut.label（Ctrl+Alt+Shift+键名/鼠标侧键 1/2，voiceinput 平价）；srgb_hex（Mac hex() 平价大写 #RRGGBB）；复制失败 copy_error 走 issue 行；NOTICE_EPOCH 防陈旧通知
+  - colorpicker/hotkeys.rs（新）：WH_KEYBOARD_LL+WH_MOUSE_LL 双钩子（voiceinput 模式），纯匹配器+单测；Decision{Pick/Cancel/Recorded}
+  - colorpicker/loupe.rs（新）：放大镜=色键分层全屏窗（品红 color key 透明，仅放大块可见）+capture::Grabber 常驻管线 AcquireNextFrame(0)（静态桌面复用 staging 帧）+30ms 节流+跨屏重建+贴边翻面+中心白十字+色块/HEX 行；通知条=240×46 置顶点击穿透分层窗（主屏工作区顶部中央，色块+「已复制 #HEX」/Copied，1.5s 自动隐藏）
+  - capture.rs：Grabber（new_for_point/grab/covers，输出包含判断供跨屏重建）
+  - voiceinput/mod.rs：冲突检查抽为通用 pub fn chord_conflict（codex 槽位+智能框选组合，文案参数化；voiceinput::conflict_issue 改为调用方），取色录制复用同源检查（「此快捷键已用于 AI 助手，请更换取色快捷键。」）
+  - main.rs/webview.rs：4 个 ColorPicker* UserEvent、PickerHook 启停（terminate 链）、loupe/notice 窗体事件路由（CursorMoved 采样/LBUTTONDOWN 确认/Esc 取消/重绘）、colorPicker 桥摘出 PENDING_BRIDGES（余 5）；`nuphylab:color-picker` CustomEvent 推送（VoiceStateChanged emit 模式）
+- 测试：cargo +11（快捷键往返/Mac 文件布局/label/key_name 表/存储往返+损坏守卫/快照契约/hex 格式/钩子键盘组合与防重/鼠标侧键/录制会话与 Esc）＝shell 175；npm 1061 持平全绿；build 后壳 QA 冒烟 exit 0（放大镜+通知窗启动创建正常）
+- 偏离计划/降级：①放大镜=自绘色键覆盖窗（无系统 NSColorSampler；点击确认，Esc 取消）②拾色不需要录屏权限（needsAccess 恒 false）③通知条在屏幕顶部中央（无刘海 silhouette 形状）④membership 每次读 sidebar-features.json（不缓存，跟随功能中心增删）
 
 ```
 ### S1 执行记录（日期）
