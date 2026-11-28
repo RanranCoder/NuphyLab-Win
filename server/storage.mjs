@@ -7,7 +7,8 @@ import { GAME_TYPES, validateGameType } from "../shared/games.mjs";
 import { validateTrigger } from "../shared/trigger.mjs";
 import { validateStatusColors } from "../shared/codex-lighting.mjs";
 import { DEFAULT_LIGHT_TIME_MS, validLightTime } from "../shared/lighting-power.mjs";
-import {DEFAULT_SIDEBAR_FEATURES,validateSidebarFeatures} from '../shared/sidebar-features.mjs';
+import {DEFAULT_SIDEBAR_FEATURES,validateSidebarFeatures,deactivateHiddenFeatures} from '../shared/sidebar-features.mjs';
+import {assertNativeFeaturesOffBeforeAdding} from './sidebar-runtime.mjs';
 import {migrateSidebarFeatures} from './sidebar-migration.mjs';
 import {DEFAULT_AMBIENT_LIGHTING,validateAmbientLighting} from '../shared/ambient-lighting.mjs';
 import { validateOutputColorProfile } from "../shared/output-color-profile.mjs";
@@ -124,7 +125,7 @@ export const defaultSettings = {
   ambientLighting: structuredClone(DEFAULT_AMBIENT_LIGHTING),
   codexTaskKeys: [...DEFAULT_TASK_KEYS],
   codexCommandKeys: [...DEFAULT_COMMAND_KEYS],
-  language: "zh-CN",
+  language: "system",
   sidebarFeatures: [...DEFAULT_SIDEBAR_FEATURES],
   // Light unless the user opts into dark or "follow the system".
   appearance: DEFAULT_APPEARANCE,
@@ -139,6 +140,8 @@ export const defaultSettings = {
   autoConnect: true,
   codexTaskSource: "recent",
   codexLightMode: "keys",
+  codexLightZone: "backlight",
+  codexCommandKeysEnabled: true,
   codexWholeTaskId: "",
   codexBrightness: 100,
   codexSelectedPulse: true,
@@ -151,6 +154,8 @@ export const defaultSettings = {
   claudeTaskSource: "recent",
   claudeSlotIds: [],
   claudeLightMode: "keys",
+  claudeLightZone: "backlight",
+  claudeCommandKeysEnabled: true,
   claudeWholeTaskId: "",
   claudeBrightness: 100,
   claudeSelectedPulse: true,
@@ -158,6 +163,10 @@ export const defaultSettings = {
   claudeTaskAction: "openSession",
   claudeCommandIds: [...DEFAULT_CLAUDE_COMMAND_IDS],
 };
+// R54 installations may have saved the retired navigation tool in either settings file.
+function restoreSidebarFeatures(saved) {
+  return validateSidebarFeatures(Array.isArray(saved) ? saved.filter(id => id !== "keyboard-click") : saved);
+}
 export function validateSettings(input, previous = defaultSettings) {
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw new Error("设置格式无效");
@@ -181,7 +190,7 @@ export function validateSettings(input, previous = defaultSettings) {
         throw new Error("亮度应在 0–100 之间");
       s[k] = v;
     } else if (
-      ["codexEnabled", "codexKeyAdaptation", "codexKeycapFallback", "quotaSideEnabled", "autoConnect", "codexSelectedPulse", "codexAmbient",
+      ["codexCommandKeysEnabled","claudeCommandKeysEnabled","codexEnabled", "codexKeyAdaptation", "codexKeycapFallback", "quotaSideEnabled", "autoConnect", "codexSelectedPulse", "codexAmbient",
         "claudeEnabled", "claudeSelectedPulse", "claudeAmbient"].includes(k)
     ) {
       if (typeof v !== "boolean") throw new Error("开关设置无效");
@@ -210,6 +219,9 @@ export function validateSettings(input, previous = defaultSettings) {
     } else if (k === "claudeLightMode") {
       if (!["keys","whole"].includes(v)) throw new Error("灯光模式无效");
       s[k] = v;
+    } else if (k === "codexLightZone" || k === "claudeLightZone") {
+      if (!["backlight","side"].includes(v)) throw new Error("灯区无效");
+      s[k] = v;
     } else if (k === "claudeTaskKeys" || k === "claudeCommandKeys") {
       s[k] = Array.isArray(v) ? [...v] : v;
     } else if (k === "codexLightMode") {
@@ -226,7 +238,12 @@ export function validateSettings(input, previous = defaultSettings) {
       if (!validLightTime(v, {allowOff:k !== "codexHintMs", maximum:k === "codexHintMs" ? 600000 : 86400000})) throw new Error("时间应为 1 秒至 24 小时，提示亮灯最长 10 分钟；0 表示关闭定时。");
       s[k] = v;
     } else if (k === "language") {
-      if (!["zh-CN", "en"].includes(v)) throw new Error("不支持的界面语言");
+      if (!["system", "zh-CN", "en"].includes(v)) throw new Error("不支持的界面语言");
+      s[k] = v;
+    } else if (k === "airTopRightModule") {
+      // Read compatibility with Mac-written libraries; Win writes no module
+      // preference itself but the UI still honors a saved "keycap" choice.
+      if (!["rotary", "keycap"].includes(v)) throw new Error("Air 右上角模块设置无效");
       s[k] = v;
     } else if (k === "appearance") {
       s[k] = validateAppearance(v, s.appearance ?? DEFAULT_APPEARANCE);
@@ -265,6 +282,7 @@ export class Store {
   }
   async load() {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    let embeddedSidebar;
     try {
       const data = JSON.parse(await readFile(this.file, "utf8"));
       if (
@@ -278,17 +296,32 @@ export class Store {
         const value = data.gameBestScores?.[type];
         return [type, Number.isInteger(value) && value >= 0 ? value : type === "snake" ? oldBest : 0];
       }));
+      // Retired UI preferences are ignored only on read. Do not rewrite the
+      // library during load or relax unknown-key validation for new requests.
+      const settings = { ...data.settings };
+      if (Object.hasOwn(settings, "sidebarFeatures")) settings.sidebarFeatures = restoreSidebarFeatures(settings.sidebarFeatures);
+      delete settings.appearanceStyle;
+      delete settings.glassStrength;
+      if(JSON.stringify(settings.codexCommandIds)===JSON.stringify(["modelPicker","newTask","dictation","voice","toggleTerminal","settings"]))
+        settings.codexCommandIds=[...defaultSettings.codexCommandIds];
+      const futureSettings={};
+      if(Object.hasOwn(settings,'codexRotaryDepth')) {
+        if(typeof settings.codexRotaryDepth!=='boolean')throw new Error('旧实验开关格式无效');
+        futureSettings.codexRotaryDepth=settings.codexRotaryDepth;
+      }
+      for(const key of Object.keys(futureSettings))delete settings[key];
       this.data = {
         version: 1,
         scenes: data.scenes.map((s) => validateScene(s, s.updatedAt)),
-        settings: validateSettings({
-          ...data.settings,
-          ...(!data.settings?.codexTaskSource && data.settings?.slotIds?.some(Boolean)
+        settings: {...futureSettings,...validateSettings({
+          ...settings,
+          ...(!settings.codexTaskSource && settings.slotIds?.some(Boolean)
             ? {codexTaskSource:"custom"} : {}),
-        }),
+        })},
         bestScore: gameBestScores.snake,
         gameBestScores,
       };
+      if (Object.hasOwn(settings, "sidebarFeatures")) embeddedSidebar = settings.sidebarFeatures;
     } catch (e) {
       if (e.code !== "ENOENT") {
         this.warning =
@@ -298,10 +331,27 @@ export class Store {
     }
     // Keep navigation separate so older Lab versions can still read the works.
     // Native tools and music may exist even when library.json has never existed.
-    let sidebar = await migrateSidebarFeatures(this.dir, this.data);
-    try { sidebar = validateSidebarFeatures(JSON.parse(await readFile(this.sidebarFile, "utf8"))); }
-    catch (error) { if (error.code !== "ENOENT") this.warning = "侧栏偏好读取失败，已有内容已保留。"; }
+    let sidebar = embeddedSidebar ?? await migrateSidebarFeatures(this.dir, this.data);
+    try {
+      const saved = JSON.parse(await readFile(this.sidebarFile, "utf8"));
+      sidebar = restoreSidebarFeatures(saved);
+      if (sidebar.length !== saved.length) await this.saveSidebar(sidebar);
+    }
+    catch (error) {
+      if (error.code !== "ENOENT") this.warning = "侧栏偏好读取失败，已有内容已保留。";
+      else if (embeddedSidebar !== undefined) {
+        try { await this.saveSidebar(embeddedSidebar); }
+        catch { this.warning = "侧栏偏好暂未保存。"; }
+      }
+    }
     this.data.settings.sidebarFeatures = sidebar;
+    const settings=deactivateHiddenFeatures(this.data.settings);
+    if (settings.codexEnabled !== this.data.settings.codexEnabled || settings.claudeEnabled !== this.data.settings.claudeEnabled) {
+      this.data={...this.data,settings};
+      this.pendingFeatureOffCommit=true;
+      try {await this.commit(this.data);this.pendingFeatureOffCommit=false;}
+      catch {this.warning="功能已关闭，但关闭状态暂未保存；请检查存储权限后重试。";}
+    }
     return this;
   }
   async saveSidebar(features) {
@@ -316,6 +366,8 @@ export class Store {
       );
     const tmp = this.file + ".tmp";
     const { sidebarFeatures, ...settings } = next.settings;
+    // Absence means follow the system. Earlier releases can still read this library.
+    if (settings.language === "system") delete settings.language;
     await writeFile(tmp, JSON.stringify({ ...next, settings }, null, 2), { mode: 0o600 });
     await rename(tmp, this.file);
     this.data = next;
@@ -360,10 +412,21 @@ export class Store {
   }
   async settings(patch) {
     if (Object.hasOwn(patch, "sidebarFeatures") && Object.keys(patch).length !== 1) throw new Error("请单独保存侧栏设置");
-    const settings = validateSettings(patch, this.data.settings);
-    if (Object.hasOwn(patch, "sidebarFeatures")) await this.saveSidebar(settings.sidebarFeatures);
-    if (Object.keys(patch).every(key => key === "sidebarFeatures")) this.data = { ...this.data, settings };
-    else await this.commit({ ...this.data, settings });
+    if (this.pendingFeatureOffCommit) {await this.commit(this.data);this.pendingFeatureOffCommit=false;}
+    const settings = deactivateHiddenFeatures(validateSettings(patch, this.data.settings));
+    if (Object.hasOwn(patch,"sidebarFeatures")) await assertNativeFeaturesOffBeforeAdding(this.dir,this.data.settings.sidebarFeatures,settings.sidebarFeatures);
+    const nativeSwitchChanged=settings.codexEnabled!==this.data.settings.codexEnabled || settings.claudeEnabled!==this.data.settings.claudeEnabled;
+    if (Object.hasOwn(patch, "sidebarFeatures")) {
+      await this.saveSidebar(settings.sidebarFeatures);
+      // The sidebar file is committed. Gate runtime immediately even if the
+      // second (library) write fails; startup reconciles the off switches again.
+      this.data={...this.data,settings};
+    }
+    if (Object.keys(patch).every(key => key === "sidebarFeatures") && !nativeSwitchChanged) this.data = { ...this.data, settings };
+    else {
+      try {await this.commit({ ...this.data, settings });}
+      catch(error) {if (Object.hasOwn(patch,"sidebarFeatures") && nativeSwitchChanged) this.pendingFeatureOffCommit=true;throw error;}
+    }
     return settings;
   }
   async bestScore(score, type = "snake") {

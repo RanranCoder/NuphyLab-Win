@@ -48,11 +48,10 @@ test('switching to Bluetooth restores USB mappings and verifies only scoped exte
   assert.ok(calls.includes('readKeymap'));assert.ok(calls.includes('adaptKeys'));
 });
 
-// v1 on Windows stubs Bluetooth enumeration and disables the key-remap layer
-// (see WINDOWS_PORT_PLAN.md §6), so the service-level Bluetooth flows below
-// describe macOS behaviour only. Direct KeyAdaptation unit tests still run.
-test('Bluetooth runs task/custom keys and all command routes without USB; duplicate F11 and dictation releases remain correct',{skip:process.platform!=='darwin'},async t=>{
-  const s=await fakeService(t,{skipInitialConnect:true,present:false,bluetoothDevices:[device],permissions,tasks:[task]});
+test('Bluetooth runs task/custom keys and all command routes without USB; duplicate F11 and dictation releases remain correct',async t=>{
+  const s=await fakeService(t,{skipInitialConnect:true,present:false,bluetoothDevices:[device],permissions,tasks:[task],storedSettings:{sidebarFeatures:['studio','library','codex','game']}});
+  const features=await s.command({op:'settings',settings:{sidebarFeatures:['studio','library','codex','game']}});
+  assert.equal(features.ok,true,JSON.stringify(features));
   await s.command({op:'codexAdapt'});
   let state=await s.state();
   assert.equal(state.device.connected,false);assert.equal(state.bluetooth.connected,true);
@@ -60,11 +59,11 @@ test('Bluetooth runs task/custom keys and all command routes without USB; duplic
   assert.equal((await s.command({op:'codexKey',code:'F1',phase:'down'})).ok,true);
   await s.command({op:'codexKey',code:'F1',phase:'up'});
   for(const code of keys.slice(6)) {
-    assert.equal((await s.command({op:'codexKey',code,phase:'down'})).ok,true,code);
-    if(code==='F11')assert.equal((await s.command({op:'codexKey',code,phase:'down'})).result.ignored,true);
-    await s.command({op:'codexKey',code,phase:'up'});
+    assert.equal((await s.nativeKey({op:'codexKey',code,phase:'down'})).ok,true,code);
+    if(code==='F11')assert.equal((await s.nativeKey({op:'codexKey',code,phase:'down'})).result.ignored,true);
+    await s.nativeKey({op:'codexKey',code,phase:'up'});
   }
-  const sent=(await s.operations()).filter(x=>x.op==='shortcut');
+  const sent=(await s.operations()).filter(x=>['shortcut','codexControl'].includes(x.op));
   assert.equal(sent.filter(x=>x.action==='task'&&x.threadId===task.id).length,1);
   assert.equal(sent.filter(x=>x.keyCode===50&&x.phase==='tap').length,1,'terminal toggles exactly once');
   assert.equal(sent.filter(x=>x.phase==='down').length,1);assert.equal(sent.filter(x=>x.phase==='up').length,1);
@@ -76,7 +75,7 @@ test('Bluetooth runs task/custom keys and all command routes without USB; duplic
     const result=await s.command({op});assert.equal(result.ok,false);assert.match(result.error,/蓝牙/);
   }
   const operations=await s.operations();
-  assert.equal(operations.filter(x=>['arm','paint','side','sideSync','readKeymap'].includes(x.op)).length,0);
+  assert.equal(operations.filter(x=>['arm','paint','side','readKeymap'].includes(x.op)).length,0);
   assert.ok(operations.filter(x=>x.op==='adaptKeys').every(x=>x.transport==='bluetooth'&&x.mappings.every(r=>r.HIDKeyboardModifierMappingSrc-r.HIDKeyboardModifierMappingDst===46)));
 });
 
@@ -115,16 +114,16 @@ test('Bluetooth permission denial or uncertain mapping acknowledgement never rep
   }
 });
 
-test('Bluetooth disconnection releases held dictation, suspends shortcuts, and resumes the same bindings on reconnection',{skip:process.platform!=='darwin'},async t=>{
-  const s=await fakeService(t,{skipInitialConnect:true,present:false,bluetoothDevices:[device],permissions,tasks:[task]});
+test('Bluetooth disconnection releases held dictation, suspends shortcuts, and resumes the same bindings on reconnection',async t=>{
+  const s=await fakeService(t,{skipInitialConnect:true,present:false,bluetoothDevices:[device],permissions,tasks:[task],storedSettings:{sidebarFeatures:['studio','library','codex','game']}});
   await s.command({op:'codexAdapt'});
   await s.command({op:'codexBind',group:'command',index:5,code:'KeyZ'});
-  await s.command({op:'codexKey',code:'F9',phase:'down'});
+  await s.nativeKey({op:'codexKey',code:'F9',phase:'down'});
   assert.equal((await s.state()).codex.keys.held.source,'F9');
   await s.configure({bluetoothDevices:[]});await s.command({op:'refreshBluetooth'});
   const disconnected=await s.state();
   assert.equal(disconnected.codex.keys.held,null);assert.equal(disconnected.codex.keys.enabled,false);
-  assert.equal((await s.operations()).filter(x=>x.op==='shortcut'&&x.phase==='up').length,1);
+  assert.equal((await s.operations()).filter(x=>x.op==='codexControl'&&x.action==='dictation'&&x.phase==='up').length,1);
   await s.configure({bluetoothDevices:[{...device,id:'9000'}]});await s.command({op:'refreshBluetooth'});
   const reconnected=await s.state();assert.equal(reconnected.codex.keys.enabled,true);
   assert.ok(reconnected.codex.keys.setupRevision>disconnected.codex.keys.setupRevision);
@@ -133,7 +132,7 @@ test('Bluetooth disconnection releases held dictation, suspends shortcuts, and r
   assert.equal((await s.state()).codex.keys.enabled,false);
 });
 
-test('Bluetooth task links remain available without Accessibility while system commands report the required permission',{skip:process.platform!=='darwin'},async t=>{
+test('Bluetooth task links remain available without Accessibility while system commands report the required permission',async t=>{
   const s=await fakeService(t,{skipInitialConnect:true,present:false,bluetoothDevices:[device],tasks:[task],shortcutPermissionError:true});
   await s.command({op:'codexAdapt'});
   assert.equal((await s.command({op:'codexKey',code:'F1',phase:'down'})).ok,true);

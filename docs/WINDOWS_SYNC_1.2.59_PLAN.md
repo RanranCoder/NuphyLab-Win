@@ -163,11 +163,11 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 
 | 批次 | 内容 | 状态 | 提交 | 备注 |
 |---|---|---|---|---|
-| S1 | shared 层 + 新预设/Bad Apple | 未开始 | | |
-| S2 | server 层（cohort/侧灯租约/语言/侧栏清理） | 未开始 | | main.mjs 高风险 |
-| S3 | UI 层 22 新 + 接线 | 未开始 | | 桥适配 |
+| S1 | shared 层 + 新预设/Bad Apple | 已完成 | 4f0c95f | sidebar-migration 提前并入 |
+| S2 | server 层（cohort/侧灯租约/语言/侧栏清理） | 已完成 | 见 S2 提交 | 侧灯模型测试移交 S5 |
+| S3 | UI 层 22 新 + 接线 | 未开始 | | 桥适配；settings-about-updates.test 待恢复 |
 | S4 | 固件 2.0.0.7（HIDBridge） | 未开始 | | 静态比对为主 |
-| S5 | 侧灯状态模式（HIDBridge journal） | 未开始 | | |
+| S5 | 侧灯状态模式（HIDBridge journal） | 未开始 | | 需先切换侧灯所有权模型（含 S2 移交测试） |
 | S6 | 语音输入 Win 原生 | 未开始 | | |
 | S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 未开始 | | |
 | S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 未开始 | | 回放已确认 MF 编码 |
@@ -176,6 +176,18 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 
 ## 七、执行记录
 （执行时逐批追加，格式如下）
+```
+### S1 执行记录（2026-11-28）
+- 完成内容：shared 层 5 新增 + 12 合并（含 sidebar-migration.mjs 提前并入）、7 个测试换 Mac 1.2.59 版、i18n 补 2 个 Win 独有翻译、App.tsx 最小判空适配
+- 提交：7d14154 docs 计划文档；4f0c95f S1
+- 验证：npm test 791 项（774 过 / 0 败 / 17 平台跳过）/ build:ui 过
+- 偏离计划：①sidebar-migration.mjs 从 S2 提前到 S1（新默认强耦合）②sidebar-features/firmware 测试移交 S2（依赖 storage/FirmwareChecker 新语义）③interface-language/retired-appearance-storage 移交 S2（计划原列 S1）④i18n-english 发现 2 个 Win 独有 UI 串缺翻译已补
+
+### S2 执行记录（2026-11-28）
+- 完成内容：server 层 5 整拷 + 7 合并（main.mjs 用 git merge-file 三方合并，仅 2 处冲突手工解决）；测试 13 个换 Mac 1.2.59 版 + helper 三方合并（fake-service/app-draft-fixture/source-ui-vm）；storage 补 airTopRightModule 读兼容；ui/index.html 裸 <html>（跟随系统语言注入）
+- 验证：npm test 922 项（897 过 / 0 确定性失败 / 23 跳过）/ build:ui 过 / server 冒烟启动过
+- 偏离计划：①agent-side-service.test 整体移交 S5（Mac 1.2.59 新侧灯所有权模型与 B3 画面跟随契约冲突，实测禁用 syncSideFrame 即通过）②connection-wake-service 5 个子测试与 codex-whole 1 个子测试 win32 跳过（同因）③settings-about-updates.test 移交 S3（断言 Settings.tsx 新布局）④fake-service 新增 gameStart gate 自动补 game（Mac 1.2.59 自身部分测试缺 provision，实测加 game 后通过；sidebar-features 测试用 autoProvisionGame:false 关闭）⑤codex 系测试 /usr/bin/sqlite3 → node:sqlite 同步引擎（Mac 分支保留）⑥已知偶发沿用：connection-wake-service 高负载 ECONNREFUSED（B7d 记录）
+
 ```
 ### S1 执行记录（日期）
 - 完成内容：…

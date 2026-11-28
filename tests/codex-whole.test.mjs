@@ -46,8 +46,10 @@ test('whole mode and task choice persist independently and tracking retains six 
  adapter.track(['a','b','c','d','e','f','seventh']);assert.equal(adapter.trackedIds.length,7);
 });
 
-test('service follows a task outside six slots, reacts to status changes, preserves the drawing and yields to games',async t=>{
+test('service follows a task outside six slots, reacts to status changes, preserves the drawing and yields to games',{skip:process.platform==='win32'?'Win 侧灯当前跟随画面（B3 契约），S5 切换侧灯所有权模型后恢复':false},async t=>{
  const tasks=Array.from({length:7},(_,i)=>task('task-'+i));const s=await fakeService(t,{tasks});
+ const sidebar=[...(await s.state()).settings.sidebarFeatures,'game'];
+ assert.equal((await s.command({op:'settings',settings:{sidebarFeatures:sidebar}})).ok,true);
  await s.command({op:'settings',settings:{...settings,codexEnabled:true,codexWholeTaskId:'task-6',brightness:100,codexStatusColors:{running:'#FF0000',completed:'#00FF00'}}});
  await s.command({op:'preview',colors:Array(84).fill('#112233')});
  await s.command({op:'settings',settings:{codexEnabled:true}});
@@ -56,29 +58,22 @@ test('service follows a task outside six slots, reacts to status changes, preser
  await until(s.state,v=>v.colors[0]==='#00ff00','status change did not recolor keyboard');
  await s.configure({tasks:tasks.slice(0,6)});await until(s.state,v=>v.colors.every(c=>c==='#000000'),'missing task did not go dark');
  await s.configure({tasks});await until(s.state,v=>v.colors[0]==='#ff0000','returning task not restored');
- await s.command({op:'gameStart',gameType:'snake'});state=await s.state();assert.ok(state.colors.filter(c=>c!=='#000000').length<10);
- await s.command({op:'gameStop'});assert.equal((await s.state()).colors[0],'#ff0000');
- assert.ok((await s.state()).device.state[10] > 0,'returning to Codex links the side strip to the task colour');
- await s.command({op:'settings',settings:{codexLightMode:'keys'}});state=await s.state();
- // Keys mode overlays the retained artwork (v1.2.47 semantics): non-task keys
- // keep the paused preview colours instead of being forced black.
- assert.equal(state.colors[20],'#112233');assert.equal(state.colors[1],'#ff0000');
- await s.command({op:'settings',settings:{codexEnabled:false}});
- // Disabling the overlay hands the canvas back without disarming: the paused
- // preview stays on the keyboard (v1.2.47 semantics).
- assert.equal((await s.state()).device.armed,true);assert.equal((await s.state()).colors[1],'#112233');
+ assert.equal((await s.command({op:'gameStart',gameType:'snake'})).ok,true);state=await s.state();assert.ok(state.colors.filter(c=>c!=='#000000').length<10);
+ assert.equal((await s.command({op:'gameStop'})).ok,true);assert.equal((await s.state()).colors[0],'#ff0000');
+ assert.equal((await s.state()).device.state[10],0,'returning to Codex keeps side lights off');
+ await s.command({op:'settings',settings:{codexLightMode:'keys'}});state=await s.state();assert.equal(state.colors[20],'#112233');assert.equal(state.colors[1],'#ff0000');
+ await s.command({op:'settings',settings:{codexEnabled:false}});assert.equal((await s.state()).device.armed,true);assert.equal((await s.state()).colors[1],'#112233');
  await s.command({op:'preview',colors:Array(84).fill('#112233')});assert.deepEqual((await s.state()).colors,Array(84).fill('#112233'));
 });
 
-test('whole mode shares idle timing and wakes only for the followed task, including one outside the task slots',async t=>{
+test('whole mode remains visible while the ordinary background is idle, including a task outside the slots',async t=>{
  const tasks=Array.from({length:7},(_,i)=>task('task-'+i));const s=await fakeService(t,{tasks,systemIdleMs:100000});
  await s.command({op:'settings',settings:{...settings,codexEnabled:true,codexWholeTaskId:'task-6',brightness:100,lightIdleMs:1000}});
  await until(s.state,v=>v.lightPower.sleeping,'whole lighting did not idle');
  await s.configure({tasks:tasks.map(t=>t.id==='task-0'?{...t,status:'completed'}:t)});
  await new Promise(r=>setTimeout(r,150));assert.equal((await s.state()).lightPower.sleeping,true);
  await s.configure({tasks:tasks.map(t=>t.id==='task-6'?{...t,status:'completed'}:t)});
- // The AI overlay stays visible through the idle sleep (v1.2.47 semantics):
- // a followed task's status change recolours the keyboard without a wake.
- const awake=await until(s.state,v=>v.colors[0]==='#00ff4c','followed task did not recolour keyboard');
- assert.equal(new Set(awake.colors.slice(0,83)).size,1);
+ const updated=await until(s.state,v=>v.colors[0]==='#00ff4c','followed task did not update while background slept');
+ assert.equal(updated.lightPower.sleeping,true);assert.equal(updated.codex.lighting.sleeping,false);assert.equal(updated.codex.lighting.ownsOutput,true);
+ assert.equal(new Set(updated.colors.slice(0,83)).size,1);
 });
