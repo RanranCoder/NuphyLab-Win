@@ -174,7 +174,7 @@ fn reply_error(slot: &Rc<RefCell<Option<WebView>>>, id: i64, message: &str) {
 /// but their native implementations land with S7–S8. Rejecting the promise
 /// (instead of leaving it pending or absent) keeps every panel on its error
 /// path, which the UI already renders.
-const PENDING_BRIDGES: [&str; 4] = ["dockScenes", "keyBuddy", "desktopTools", "screenReplay"];
+const PENDING_BRIDGES: [&str; 3] = ["dockScenes", "keyBuddy", "desktopTools"];
 
 /// Builds the `__airReply` script for the typingSounds bridge: a resolved
 /// Promise carrying the TypingStatus object, or a rejected Promise carrying the
@@ -286,6 +286,7 @@ pub fn build(
     assist: crate::assist::AssistHandle,
     picker: crate::colorpicker::PickerHandle,
     voicecontrol: crate::voicecontrol::VoiceControlHandle,
+    replay: crate::replay::ReplayHandle,
 ) -> Result<WebView, wry::Error> {
     let navigation_log = log.clone();
     let ipc_hotkeys = hotkeys.clone();
@@ -302,6 +303,7 @@ pub fn build(
     let ipc_assist = assist;
     let ipc_picker = picker;
     let ipc_voicecontrol = voicecontrol;
+    let ipc_replay = replay;
     let download_log = log.clone();
     WebViewBuilder::new()
         .with_url(url.to_string())
@@ -373,6 +375,12 @@ pub fn build(
                     // through the worker (transcription + model plan); the
                     // two-press shortcut rides `nuphylab:voice-control-shortcut`.
                     ipc_voicecontrol.send(crate::voicecontrol::Op::Ipc { id, values: payload });
+                }
+                "screenReplay" => {
+                    // 即时回放: state/start/stop/save/display answered by the
+                    // replay worker; phase changes ride
+                    // `nuphylab:screen-replay`.
+                    ipc_replay.send(crate::replay::Op::Ipc { id, values: payload });
                 }
                 bridge if PENDING_BRIDGES.contains(&bridge) => {
                     // Placeholder rejections for the 1.2.59 panels whose native

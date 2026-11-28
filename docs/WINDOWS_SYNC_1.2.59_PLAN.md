@@ -170,7 +170,7 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 | S5 | 侧灯状态模式（HIDBridge journal） | 已完成 | 5bbc86b | B3 画面跟随废弃，切 sideOnly 所有权模型 |
 | S6 | 语音输入 Win 原生 | 已完成 | 第 1–3 批（第 3 批 abb67b7） | 第 3 批：LL 键鼠钩子/快捷键录制/冲突检查/分块转写/state 推送（file 转写，realtime 降级） |
 | S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 已完成 | 2033c65（我的指令）/ a8b36d5（剪贴板）/ 见屏幕感知提交 | 3/3 屏幕感知：DXGI 捕获+原生问答浮窗+流式提问 |
-| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 进行中 | b9643c3（取色器）/ 9204e49+76a2ffe（语音控制） | 2/3 完成；回放设计定稿见执行记录，实现待做 |
+| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 已完成 | b9643c3（取色器）/ 9204e49+76a2ffe（语音控制）/ 见回放执行记录 | 全部完成；回放含 MF 真实编码集成测试 |
 | S8 | Pocket 磁盘管理 + 暂存台 + KeyBuddy | 未开始 | | Win 重设计 |
 | S9 | 语言/默认侧栏/收尾发布 | 未开始 | | 版本号已确认 1.2.59 |
 
@@ -301,13 +301,15 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 - 验证：cargo 177 shell（+2）/npm 1064（1044/0/20）持平全绿；cargo check 零警告；build+壳 QA 冒烟 exit 0（worker status=0）
 - 偏离计划/降级：①转写=云端 ASR（复用语音输入服务+凭据链），未配置时 listen 如实拒绝 ②无 partial 转写——phase 轮询 authorizing/recording/finishing，transcript 恒空串，words 随最终回复 ③静音检测驱动自动结束（1.6s+12s 上限；Mac 由识别器短语边界驱动）④interpret 的模型配置检查推迟到 server 端（listen 不查模型配置，偏离 Mac listen 前置 guard）⑤裸修饰语音快捷键（"Left Control"）拒绝设置
 
-### S7b 执行记录（S7b-3 Instant Replay，设计定稿，实现待做）
-- 研究结论（UI 契约 + Mac 状态机已读，Win 设计定稿，下会话直接实现）：
-  - UI 契约（ScreenReplay.tsx 已拷）：桥 ops state/start/stop/display{value}/record/cancelRecording/clear/save/play/reveal/permissions；ReplayState{enabled,phase:'off'|'starting'|'recording'|'stopping',saving,display,displays:[{id,name}],lastFile,shortcutLabel,shortcutReady,shortcutIssue,issue,needsScreenPermission}；推送 `nuphylab:screen-replay`；Mac handle 语义（start 异步 token/didFail→stop/save 时钟戳截断/display 选择仅 off 态/lastFile 校验 Replay-*.mp4 无路径分隔）
-  - Win 设计：内存 JPEG 环形缓冲（DXGI 常驻管线每 ~100ms 抓帧→降采样 ≤1280 宽→image crate q85 JPEG；15s×10fps=150 帧 ≤25MB）→ save 取时间戳 ≥now-15s 帧按序解码 → **MF Sink Writer 直接写文件 URL**（SetOutputType MFVideoFormat_H264 / SetInputType RGB32 / MFCreateSample+MFCreateMemoryBuffer / SetSampleTime 定长 1/10s / Finalize；Cargo.toml windows crate 加 "Win32_Media_MediaFoundation"）→ 视频\NuPhy Lab\Replays\Replay-yyyy-MM-dd-HHmmss-xxxxxx.mp4
-  - 显示列表=EnumOutputs DeviceName+GetMonitorInfoW 监视器名；display="main"→primary；断开检测（PowerChanged sleeping→停+清缓冲，main.rs 挂钩点已有）
-  - 快捷键（保存触发）=colorpicker/hotkeys.rs 同构第 4 份复制（Decision::Press→save）；存储 screen-replay.json {display,shortcut?,lastFile?}；play=win::shell_open、reveal=win::show_in_explorer（已有）；permissions no-op（needsScreenPermission 恒 false）
-  - 降级标注：无声（Mac 也无音频——平价）、帧率定长时间戳（回放时长近似）、保存为再编码（2-4s）
+### S7b 执行记录（S7b-3 Instant Replay，2026-11-28，实现完成）
+- 完成内容：
+  - replay/mp4.rs（新 ~170 行）：MF Sink Writer H.264 编码器——MFStartup → MFCreateSinkWriterFromURL(文件 URL) → **AddStream(H264 output type) 返回 stream index**（windows 0.62 无 SetOutputMediaType，AddStream 即输出流注册）→ SetInputMediaType(RGB32 input) → BeginWriting → 逐帧 MFCreateMemoryBuffer+Lock 拷贝+Unlock+**SetCurrentLength（关键：官方样例流程，缺此步 WriteSample E_INVALIDARG 0x80070057）** → MFCreateSample+AddBuffer+SetSampleTime/Duration（定长 1/fps hns）→ WriteSample → Finalize；MFVideoInterlace_Progressive/8Mbps/偶数尺寸校验；错误中文文案
+  - replay.rs（新 ~800 行）：ReplayState 状态机（off/starting/recording/stopping token 守卫+CaptureReady/Failed/Stopped 三态回执）+ 内存 JPEG 环形缓冲（ReplayShared{VecDeque<Frame>/stop}；age 16s+240 帧+96MiB 三重上限；clip(now) 取 15s 窗口）+ 采集线程（Grabber 常驻 AcquireNextFrame(0)、100ms 间隔、envelope_scale 1080p 包络（Mac ReplayCapture.dimensions 平价长边≤1920 短边≤1080 偶数）、Triangle 缩放+JpegEncoder q85、duplication 丢失→CaptureFailed 停止）+ save（解码 JPEG→RGBA→BGRA swizzle→encode_h264 线程 10fps/8Mbps→SaveDone 更新 lastFile；<2 帧诚实提示）+ 存储 screen-replay.json {display,shortcut?,lastFile?}（lastFile 校验 Replay-*.mp4 无分隔符）+ displays=capture::output_list（DXGI DeviceName 为键+主显示器标注）+ play/reveal（win::shell_open/show_in_explorer）+ 桥 ops 全集（state/start/stop/save/display/record/cancelRecording/clear/play/reveal/permissions；record 延迟回复+15s 看门狗；save 快捷键仅 recording 时布防）
+  - replay/hotkeys.rs（新）：LL 双钩子第 4 份同构（Decision{Save/Cancel/Recorded}）+2 单测
+  - capture.rs 加 output_list()/OutputInfo（DXGI 枚举+DeviceName+主显示器判定）；win.rs 加 videos_dir()（SHGetKnownFolderPath FOLDERID_Videos+USERPROFILE 回退）
+  - main.rs/webview.rs：mod replay+2 个 UserEvent（ReplayChanged→nuphylab:screen-replay CustomEvent/ReplayRecordTimeout）+replay_hook 启停（terminate 链）+**PowerChanged sleeping→Op::PowerSleep 停止并清缓冲（willSleep 平价）**+screenReplay 桥摘出 PENDING_BRIDGES（余 3：dockScenes/keyBuddy/desktopTools）；Cargo.toml windows 加 Win32_Media_MediaFoundation
+- 测试：cargo 188 shell（+11：包络/文件名守卫/Mac 时间戳文件名/环形 age-byte 上限/clip 窗口/帧时间戳/快照契约/hotkeys 2/**MF 真实编码集成测试（20 合成帧→真实 MP4 落盘+尺寸断言）**/奇几何拒绝）；npm 1064 持平全绿；cargo check 零警告；build+壳 QA 冒烟 exit 0
+- 偏离计划/降级：①保存=JPEG 环形+保存时再编码（Mac 实时 H.264 ReplayEncoder+VideoToolbox；保存 2-4s 由「正在保存…」覆盖）②时间戳定长 1/10s（时长≈帧数÷10，非真实时钟戳）③锁屏（安全桌面）期间缓冲仍填充，仅睡眠清空（Windows 无法感知安全桌面）④display 键=DXGI DeviceName（非 Mac CGDisplayUUID）⑤显示器名=主显示器/序号+尺寸标注（非系统友好名）⑥needsScreenPermission 恒 false（无截屏权限概念）
 
 ```
 ### S1 执行记录（日期）

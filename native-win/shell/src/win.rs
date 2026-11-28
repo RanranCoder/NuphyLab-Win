@@ -187,3 +187,31 @@ pub fn downloads_dir() -> std::path::PathBuf {
     }
     std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
 }
+
+/// The known Videos folder for replay MP4s (FOLDERID_Videos via
+/// SHGetKnownFolderPath; falls back to %USERPROFILE%\Videos).
+pub fn videos_dir() -> std::path::PathBuf {
+    unsafe {
+        use windows_sys::core::PWSTR;
+        use windows_sys::Win32::UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath};
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        let mut path: PWSTR = std::ptr::null_mut();
+        if SHGetKnownFolderPath(&FOLDERID_Videos as *const _ as _, 0, std::ptr::null_mut(), &mut path) == 0 && !path.is_null() {
+            // The returned pointer is NUL-terminated; find its length.
+            let mut length = 0usize;
+            while *path.add(length) != 0 {
+                length += 1;
+            }
+            let slice = std::slice::from_raw_parts(path, length);
+            let result = String::from_utf16_lossy(slice);
+            CoTaskMemFree(path as *mut core::ffi::c_void);
+            if !result.is_empty() {
+                return std::path::PathBuf::from(result);
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        return std::path::PathBuf::from(home).join("Videos");
+    }
+    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+}

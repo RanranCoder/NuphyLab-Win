@@ -14,6 +14,7 @@ mod https;
 mod mycommands;
 mod pocket;
 mod power;
+mod replay;
 mod selection;
 mod theme;
 mod traymenu;
@@ -101,6 +102,9 @@ pub enum UserEvent {
     VoiceControlShortcut { id: String },
     VoiceControlChanged,
     VoiceControlRecordTimeout { session: String },
+    /// Instant Replay pushes (worker thread → UI): phase/last-file changes.
+    ReplayChanged,
+    ReplayRecordTimeout { session: String },
 }
 
 #[derive(Default)]
@@ -292,6 +296,7 @@ fn begin_terminate(
     voice_hook: &mut voiceinput::hotkeys::VoiceHook,
     picker_hook: &mut colorpicker::hotkeys::PickerHook,
     voicecontrol_hook: &mut voicecontrol::hotkeys::VoiceControlHook,
+    replay_hook: &mut replay::hotkeys::ReplayHook,
     worker_slot: &WorkerSlot,
     worker_exited: &Arc<AtomicBool>,
     webview_slot: &Rc<RefCell<Option<WebView>>>,
@@ -319,6 +324,7 @@ fn begin_terminate(
     voice_hook.stop();
     picker_hook.stop();
     voicecontrol_hook.stop();
+    replay_hook.stop();
     if let Some(webview) = webview_slot.borrow().as_ref() {
         let _ = webview.evaluate_script(
             "window.__AIR_EXITING__ = true; window.dispatchEvent(new Event('nuphylab:shutdown'));",
@@ -558,6 +564,11 @@ fn main() {
     let voicecontrol = voicecontrol::spawn(&data_dir, log.clone(), proxy.clone(), voice.hook_runtime.clone());
     let mut voicecontrol_hook = voicecontrol::hotkeys::VoiceControlHook::new(voicecontrol.hook_runtime.clone());
 
+    // 即时回放: resident DXGI grabber + JPEG ring + worker (MF encodes on
+    // save); the save shortcut hook arms only while recording.
+    let (replay_handle, replay_hook_runtime) = replay::spawn(&data_dir, log.clone(), proxy.clone());
+    let mut replay_hook = replay::hotkeys::ReplayHook::new(replay_hook_runtime);
+
     // 我的指令: server-backed library bridge (no hooks; the smart selection
     // panel is the Windows trigger).
     let mycommands_handle = mycommands::spawn(log.clone(), proxy.clone());
@@ -649,7 +660,8 @@ fn main() {
                 picker_hook.start(picker.handle.sender());
                 voicecontrol.handle.send(voicecontrol::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
                 voicecontrol_hook.start(voicecontrol.handle.sender());
-                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone(), mycommands_handle.clone(), assist_handle.clone(), picker.handle.clone(), voicecontrol.handle.clone()) {
+                replay_hook.start(replay_handle.sender());
+                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone(), mycommands_handle.clone(), assist_handle.clone(), picker.handle.clone(), voicecontrol.handle.clone(), replay_handle.clone()) {
                     Ok(webview) => {
                         if devtools {
                             webview.open_devtools();
@@ -884,13 +896,24 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
             Event::UserEvent(UserEvent::VoiceControlRecordTimeout { session }) => {
                 voicecontrol.handle.send(voicecontrol::Op::RecordTimeout { session });
             }
+            // Instant Replay: page refreshes ride a CustomEvent; sleep clears
+            // the buffer (willSleep parity).
+            Event::UserEvent(UserEvent::ReplayChanged) => {
+                if let Some(webview) = webview_slot.borrow().as_ref() {
+                    let script = "window.dispatchEvent(new CustomEvent('nuphylab:screen-replay'));".to_string();
+                    let _ = webview.evaluate_script(&script);
+                }
+            }
+            Event::UserEvent(UserEvent::ReplayRecordTimeout { session }) => {
+                replay_handle.send(replay::Op::RecordTimeout { session });
+            }
             Event::UserEvent(UserEvent::UpdateInstallReady { setup }) => {
                 // Stage the installer, then run the graceful-quit chain: the
                 // server restores the keyboard first, the worker exits, and
                 // only then does the shell hand over to Inno Setup.
                 pending_setup = Some(setup);
                 log.append(format!("[updater] installer verified and staged; beginning graceful exit\n").as_bytes());
-                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
+                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
             }
             Event::UserEvent(UserEvent::PowerChanged { sleeping }) => {
                 // AppHost.willSleep parity: stop capture before the machine
@@ -899,6 +922,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                     log.append(b"[power] suspending: stopping audio and screen capture\n");
                     audio::stop_active();
                     capture::stop_active();
+                    replay_handle.send(replay::Op::PowerSleep);
                 } else {
                     log.append(b"[power] resumed\n");
                 }
@@ -939,7 +963,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                         }
                     }
                 }
-                TrayAction::Quit => begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy),
+                TrayAction::Quit => begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy),
             },
             Event::UserEvent(UserEvent::WorkerExited { code }) => {
                 worker_exited.store(true, Ordering::SeqCst);
@@ -1011,7 +1035,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                 }
             }
             Event::UserEvent(UserEvent::QaAutoQuit) => {
-                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
+                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &mut picker_hook, &mut voicecontrol_hook, &mut replay_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
             }
             Event::WindowEvent { window_id, event: WindowEvent::Focused(focused), .. } if window_id == window.id() => {
                 // applicationDidBecomeActive/ResignActive parity: the editor

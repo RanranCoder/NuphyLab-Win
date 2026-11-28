@@ -442,6 +442,51 @@ fn find_output_for(x: i32, y: i32) -> Result<Option<IDXGIOutput>, String> {
     }
 }
 
+/// One attached output for the replay display picker: DXGI device name (the
+/// stable picker key), a human label, the desktop rect and the primary flag.
+#[derive(Clone, Debug)]
+pub struct OutputInfo {
+    pub device_name: String,
+    pub label: String,
+    pub desktop: (i32, i32, i32, i32),
+    pub primary: bool,
+}
+
+/// Enumerates attached outputs in adapter order (the first output of the
+/// first adapter is Windows' primary).
+pub fn output_list() -> Vec<OutputInfo> {
+    let mut outputs: Vec<OutputInfo> = Vec::new();
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return outputs };
+        let mut adapter_index = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters1(adapter_index) {
+            let mut output_index = 0u32;
+            while let Ok(output) = adapter.EnumOutputs(output_index) {
+                if let Ok(desc) = output.GetDesc() {
+                    let rect = desc.DesktopCoordinates;
+                    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+                    let primary = adapter_index == 0 && output_index == 0;
+                    outputs.push(OutputInfo {
+                        device_name: String::from_utf16_lossy(
+                            &desc.DeviceName.iter().take_while(|c| **c != 0).map(|c| *c).collect::<Vec<_>>(),
+                        ),
+                        label: if primary {
+                            format!("主显示器 · {width} × {height}")
+                        } else {
+                            format!("显示器 {} · {width} × {height}", outputs.len() + 1)
+                        },
+                        desktop: (rect.left, rect.top, rect.right, rect.bottom),
+                        primary,
+                    });
+                }
+                output_index += 1;
+            }
+            adapter_index += 1;
+        }
+    }
+    outputs
+}
+
 /// Encodes RGBA pixels as PNG (shared by the selection and assist capture
 /// paths).
 pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
