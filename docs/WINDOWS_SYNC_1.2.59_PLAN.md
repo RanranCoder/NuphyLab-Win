@@ -170,7 +170,7 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 | S5 | 侧灯状态模式（HIDBridge journal） | 已完成 | 5bbc86b | B3 画面跟随废弃，切 sideOnly 所有权模型 |
 | S6 | 语音输入 Win 原生 | 已完成 | 第 1–3 批（第 3 批 abb67b7） | 第 3 批：LL 键鼠钩子/快捷键录制/冲突检查/分块转写/state 推送（file 转写，realtime 降级） |
 | S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 已完成 | 2033c65（我的指令）/ a8b36d5（剪贴板）/ 见屏幕感知提交 | 3/3 屏幕感知：DXGI 捕获+原生问答浮窗+流式提问 |
-| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 进行中 | b9643c3（取色器）/ 见语音控制记录 | 1/3 完成；语音控制 server interpret 已做、壳接线待做 |
+| S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 进行中 | b9643c3（取色器）/ 9204e49+见下（语音控制） | 2/3 语音控制完成；回放未开始 |
 | S8 | Pocket 磁盘管理 + 暂存台 + KeyBuddy | 未开始 | | Win 重设计 |
 | S9 | 语言/默认侧栏/收尾发布 | 未开始 | | 版本号已确认 1.2.59 |
 
@@ -291,6 +291,15 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
   - UI 契约（VoiceControl.tsx 已拷）：status→{enabled,shortcutLabel,shortcutIssue:"",phase,transcript:""}；phase∈authorizing/recording/finishing（stop 请求后转写中）；recordShortcut 延迟 BridgeReply+15s 看门狗（colorpicker 模式）；推送 nuphylab:voice-control-shortcut CustomEvent
   - 接线：main.rs mod+UserEvent+hook 启停（terminate 链）+webview.rs voiceControl 摘 PENDING_BRIDGES（余 4）
 - 测试：voice-control-interpret 3/3 过；npm 全量未跑（提交前补）
+
+### S7b 执行记录（2026-11-28，2/3 语音控制·第二步：壳接线，2/3 完成）
+- 完成内容：
+  - 壳 voicecontrol.rs（新 ~640 行）：ControlState（voice-control.json {enabled, shortcut?} Mac VoiceShortcutValue 布局；recording:(session,reply_id)/pending_press 2s TTL/capture 会话）；worker recv_timeout(250ms) 轮询静音 1.6s（level<0.01 且 elapsed>0.5s）自动停/上限 12s/manual 60s 死线（poll_capture，Mac scheduleFinish 平价）；listen=延迟 BridgeReply（录音线程 record→transcribe_samples 一条龙，TranscribeDone 会话匹配后回 {text, review:false}）；两段式快捷键（HotkeyPressed→capturing? stop : pending_press=id+推 VoiceControlShortcut{id}→UI listen{shortcutID} 校验 pending_press）；interpret=壳转发 /api/selection {op:"voiceControl"}（异步线程 120s）；recordShortcut/clearShortcut（colorpicker 模式延迟回复+15s 看门狗 UserEvent::VoiceControlRecordTimeout）；setInputShortcut=parse_named_shortcut（"Q"/"Control+Shift+Q"/字母 Q 前缀；裸 Left/Right Control 拒绝——Win 无 modifier-tap）→ Value 级 patch voice-input/settings.json shortcut* 四字段（不丢未知字段）→ 同步 voice.hook_runtime → 返回 label；cancel/finish/enable 完整
+  - voicecontrol/hotkeys.rs（新）：LL 双钩子（colorpicker 同构，Decision{Press/Cancel/Recorded}）+2 单测
+  - colorpicker.rs key_name 改 pub（快捷键标签共用）
+  - main.rs/webview.rs：mod+3 个 VoiceControl* UserEvent（Shortcut 推送为 CustomEvent detail=id 字符串）+hook 启停（terminate 链）+ServerReady+voiceControl 桥摘出 PENDING_BRIDGES（余 4：dockScenes/keyBuddy/desktopTools/screenReplay）
+- 验证：cargo 177 shell（+2）/npm 1064（1044/0/20）持平全绿；cargo check 零警告；build+壳 QA 冒烟 exit 0（worker status=0）
+- 偏离计划/降级：①转写=云端 ASR（复用语音输入服务+凭据链），未配置时 listen 如实拒绝 ②无 partial 转写——phase 轮询 authorizing/recording/finishing，transcript 恒空串，words 随最终回复 ③静音检测驱动自动结束（1.6s+12s 上限；Mac 由识别器短语边界驱动）④interpret 的模型配置检查推迟到 server 端（listen 不查模型配置，偏离 Mac listen 前置 guard）⑤裸修饰语音快捷键（"Left Control"）拒绝设置
 
 ```
 ### S1 执行记录（日期）

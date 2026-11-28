@@ -120,8 +120,9 @@ impl Shortcut {
 }
 
 /// Readable names for the common shortcut keys (voiceinput label parity:
-/// Ctrl/Alt/Shift bilingual, printable letters/digits direct).
-fn key_name(vk: u16) -> Option<String> {
+/// Ctrl/Alt/Shift bilingual, printable letters/digits direct). Shared with
+/// the voice-control shortcut labels.
+pub fn key_name(vk: u16) -> Option<String> {
     match vk {
         0x08 => Some("Backspace".into()),
         0x09 => Some("Tab".into()),
