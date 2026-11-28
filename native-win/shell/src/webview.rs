@@ -46,7 +46,7 @@ const BRIDGE_SHIM: &str = r#"
       window.ipc.postMessage(JSON.stringify({ bridge: name, id, value }));
     })
   });
-  const handlers = { audioControl: make('audioControl'), codexKeys: make('codexKeys'), typingSounds: make('typingSounds'), keyboardPocket: make('keyboardPocket'), dragConvert: make('dragConvert'), selectionLab: make('selectionLab'), appUpdate: make('appUpdate') };
+  const handlers = { audioControl: make('audioControl'), codexKeys: make('codexKeys'), typingSounds: make('typingSounds'), keyboardPocket: make('keyboardPocket'), dragConvert: make('dragConvert'), selectionLab: make('selectionLab'), appUpdate: make('appUpdate'), dockScenes: make('dockScenes'), voiceInput: make('voiceInput'), voiceControl: make('voiceControl'), colorPicker: make('colorPicker'), keyBuddy: make('keyBuddy'), desktopTools: make('desktopTools'), assistTools: make('assistTools'), screenReplay: make('screenReplay'), mySelectionCommands: make('mySelectionCommands') };
   window.webkit = { messageHandlers: handlers };
 })();
 "#;
@@ -159,6 +159,32 @@ fn reply(slot: &Rc<RefCell<Option<WebView>>>, id: i64, ok: bool) {
         let _ = webview.evaluate_script(&script);
     }
 }
+
+/// Reject a bridge Promise with a message (`__airReply(id, false, undefined, text)`),
+/// matching the macOS rejection shape the new UI panels expect.
+fn reply_error(slot: &Rc<RefCell<Option<WebView>>>, id: i64, message: &str) {
+    if let Some(webview) = slot.borrow().as_ref() {
+        let text = serde_json::to_string(message).unwrap_or_else(|_| "\"unavailable\"".into());
+        let script = format!("window.__airReply && window.__airReply({}, false, undefined, {})", id, text);
+        let _ = webview.evaluate_script(&script);
+    }
+}
+
+/// Bridges registered by name only for now: the 1.2.59 UI panels probe them,
+/// but their native implementations land with S5–S8. Rejecting the promise
+/// (instead of leaving it pending or absent) keeps every panel on its error
+/// path, which the UI already renders.
+const PENDING_BRIDGES: [&str; 9] = [
+    "dockScenes",
+    "voiceInput",
+    "voiceControl",
+    "colorPicker",
+    "keyBuddy",
+    "desktopTools",
+    "assistTools",
+    "screenReplay",
+    "mySelectionCommands",
+];
 
 /// Builds the `__airReply` script for the typingSounds bridge: a resolved
 /// Promise carrying the TypingStatus object, or a rejected Promise carrying the
@@ -317,6 +343,12 @@ pub fn build(
                     // `nuphylab:app-update` events, not through this promise.
                     let op = payload.get("op").and_then(Value::as_str).unwrap_or("").to_string();
                     ipc_updater.send(crate::updater::Op::Ipc { id, op, values: payload });
+                }
+                bridge if PENDING_BRIDGES.contains(&bridge) => {
+                    // Placeholder rejections for the 1.2.59 panels whose native
+                    // implementations arrive with S5–S8 (voice input, color
+                    // picker, Key Buddy, desktop tools, replay, …).
+                    reply_error(&ipc_slot, id, "此功能在 Windows 版中即将提供。 / This feature is coming to the Windows app.");
                 }
                 _ => {
                     let ok = match bridge {

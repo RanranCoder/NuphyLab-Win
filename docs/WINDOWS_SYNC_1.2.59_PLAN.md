@@ -165,7 +165,7 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 |---|---|---|---|---|
 | S1 | shared 层 + 新预设/Bad Apple | 已完成 | 4f0c95f | sidebar-migration 提前并入 |
 | S2 | server 层（cohort/侧灯租约/语言/侧栏清理） | 已完成 | 见 S2 提交 | 侧灯模型测试移交 S5 |
-| S3 | UI 层 22 新 + 接线 | 未开始 | | 桥适配；settings-about-updates.test 待恢复 |
+| S3 | UI 层 22 新 + 接线 | 已完成 | 见 S3 提交 | 桥 shim 占位拒绝；settings-about-updates.test 已恢复 |
 | S4 | 固件 2.0.0.7（HIDBridge） | 未开始 | | 静态比对为主 |
 | S5 | 侧灯状态模式（HIDBridge journal） | 未开始 | | 需先切换侧灯所有权模型（含 S2 移交测试） |
 | S6 | 语音输入 Win 原生 | 未开始 | | |
@@ -187,6 +187,11 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 - 完成内容：server 层 5 整拷 + 7 合并（main.mjs 用 git merge-file 三方合并，仅 2 处冲突手工解决）；测试 13 个换 Mac 1.2.59 版 + helper 三方合并（fake-service/app-draft-fixture/source-ui-vm）；storage 补 airTopRightModule 读兼容；ui/index.html 裸 <html>（跟随系统语言注入）
 - 验证：npm test 922 项（897 过 / 0 确定性失败 / 23 跳过）/ build:ui 过 / server 冒烟启动过
 - 偏离计划：①agent-side-service.test 整体移交 S5（Mac 1.2.59 新侧灯所有权模型与 B3 画面跟随契约冲突，实测禁用 syncSideFrame 即通过）②connection-wake-service 5 个子测试与 codex-whole 1 个子测试 win32 跳过（同因）③settings-about-updates.test 移交 S3（断言 Settings.tsx 新布局）④fake-service 新增 gameStart gate 自动补 game（Mac 1.2.59 自身部分测试缺 provision，实测加 game 后通过；sidebar-features 测试用 autoProvisionGame:false 关闭）⑤codex 系测试 /usr/bin/sqlite3 → node:sqlite 同步引擎（Mac 分支保留）⑥已知偶发沿用：connection-wake-service 高负载 ECONNREFUSED（B7d 记录）
+
+### S3 执行记录（2026-11-28）
+- 完成内容：UI 层 22 个新文件 + 34 个 47/59 无差异文件直拷；App.tsx/AudioPanel.tsx/Settings.tsx 三方合并（App 2 处、AudioPanel 融合 Win screenMode 条件标题与 Mac voice-control 属性、Settings 2 处冲突融合 Win 外观行与 Mac languagePreference 三选项）；ui/index.html 采用 Mac 1.2.59 版；assets/voice-input/ 两文件 LF 归一化后直拷；webview.rs 桥 shim 注册 9 个新消息名并以 reply_error 占位拒绝（dockScenes/voiceInput/voiceControl/colorPicker/keyBuddy/desktopTools/assistTools/screenReplay/mySelectionCommands，S6/S7/S8 接线前统一提示「即将提供」）；测试 9 个新拷 + settings-about-updates.test 恢复（S2 移交）
+- 验证：npm test 1014 项（988 过 / 0 确定性失败 / 2 已知 flake / 24 跳过）/ build:ui 过 / cargo check 过
+- 偏离计划：①app-draft-protection.test.mjs 在 1.2.59 差异清单（M）但初次漏拷，已补 Mac 1.2.59 版——Mac 将 open 路径从「先 stop 后 play」改为「open 直接 play、仅 new 发 stop」，测试语义同步（stop failure→output failure、pending stop→pending play 等 11 行）②function-key-recovery-ui 测试补 ./FirmwareManagement mock（Device.tsx 新增固件管理导入）③lighting-preferences-ui/agent-audio-workspace 补 Mac 1.2.59 自身缺失的 mock（AppUpdate/useAgentPreviewFit/screen-ambient stub）④App.tsx S1 临时防护（手工保留 codexKeys import）被 S3 正式接线取代⑤settings-about-updates 语言选项断言按 value 过滤后取前 3 项（Win 外观行的 system 选项 value 相同）⑥已知 flake：connection-wake-service 2 个（playing 1800ms 计时窗口 + ECONNREFUSED 127.0.0.1，单跑 72/72 全过，与 B7d 记录一致）
 
 ```
 ### S1 执行记录（日期）

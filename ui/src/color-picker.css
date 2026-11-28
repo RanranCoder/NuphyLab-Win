@@ -1,0 +1,20 @@
+.color-picker-page{min-width:0;display:grid;gap:16px}
+.color-picker-action,.color-picker-shortcuts{border:1px solid #dedede;border-radius:12px}
+.color-picker-action,.color-picker-feedback{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.color-picker-action{padding:18px 20px;background:#f7f7f7}
+.color-picker-page p{margin:0;font-size:13px;line-height:1.5;color:#595959}
+.color-picker-page .button{flex-shrink:0}
+.color-picker-shortcuts header,.color-picker-binding{padding:12px 18px}
+.color-picker-shortcuts header{padding-block:15px}
+.color-picker-shortcuts .switch-field{display:flex;justify-content:space-between;width:100%;font-weight:600}
+.color-picker-binding{display:flex;align-items:center;gap:10px;min-width:0;border-top:1px solid #ebebeb}
+.color-picker-binding-label{flex:1}
+.color-picker-binding-label p{margin-top:4px}
+.color-picker-key,.color-picker-remove{font:inherit;cursor:pointer;color:inherit;border-radius:6px}
+.color-picker-key{border:1px solid #d5d5d5;background:#f6f6f6;padding:5px 12px;font-size:13px}
+.color-picker-remove{display:grid;place-items:center;width:28px;height:28px;padding:0;background:transparent;border:none}
+.color-picker-remove:hover{background:#eee}
+.color-picker-page button:disabled{cursor:default;opacity:.5}
+.color-picker-feedback{font-size:13px}
+@media(max-width:640px){.color-picker-action,.color-picker-binding{flex-wrap:wrap}}
+
