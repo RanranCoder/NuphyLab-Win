@@ -336,7 +336,7 @@ mod credentials {
     pub fn write(target: &str, key: &str) -> Result<(), String> {
         let target_w = super::credential_wide(target);
         let blob = key.as_bytes().to_vec();
-        let mut credential = CREDENTIALW {
+        let credential = CREDENTIALW {
             Flags: 0,
             Type: CRED_TYPE_GENERIC,
             TargetName: target_w.as_ptr() as *mut u16,
@@ -381,6 +381,8 @@ mod credentials {
         Ok(Some(ReadKey { bytes }))
     }
 
+    #[allow(dead_code)] // CredDeleteW completes the binding set (save
+    // overwrites; deletion is only needed for future field-support paths)
     pub fn delete(target: &str) -> Result<(), String> {
         let target_w = super::credential_wide(target);
         // SAFETY: the wide target outlives the call.
@@ -411,6 +413,7 @@ pub fn save_key(key: &str, kind: &str, settings: &VoiceSettings) -> Result<(), S
     credentials::write(&account, &key)
 }
 
+#[allow(dead_code)] // mirror of the Mac store API; save overwrites in practice
 pub fn delete_key(kind: &str, settings: &VoiceSettings) -> Result<(), String> {
     credentials::delete(&key_account(kind, settings)?)
 }
@@ -456,4 +459,121 @@ pub fn validate_key_destinations(origins: &Value, settings: &VoiceSettings, new_
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> VoiceSettings {
+        VoiceSettings::default()
+    }
+
+    #[test]
+    fn keyboard_shortcuts_reject_reserved_keys_and_demand_chords_for_f_keys() {
+        // Plain letters/digits are fine.
+        assert!(valid_shortcut(0x4B, 0, None).is_ok()); // K
+        assert!(valid_shortcut(0x20, 0, None).is_ok()); // Space
+        // Esc and Caps Lock are reserved.
+        assert!(valid_shortcut(VK_ESCAPE, 0, None).is_err());
+        assert!(valid_shortcut(VK_CAPITAL, 0, None).is_err());
+        // F-keys are only valid bare on Windows (the Win F-key+F-modifier
+        // combos are not part of the shortcut model); bare F-keys stay valid
+        // here and the codex conflict check rejects occupied slots.
+        assert!(valid_shortcut(0x70, 0, None).is_ok()); // F1
+        assert!(valid_shortcut(0x70, MOD_ALT_FLAG, None).is_err()); // Alt+F1
+        // Left/right/middle mouse buttons are reserved; side buttons are fine.
+        assert!(valid_shortcut(0, 0, Some(VK_LBUTTON as u32)).is_err());
+        assert!(valid_shortcut(0, 0, Some(VK_RBUTTON as u32)).is_err());
+        assert!(valid_shortcut(0, 0, Some(VK_MBUTTON as u32)).is_err());
+        assert!(valid_shortcut(0, 0, Some(VK_XBUTTON1 as u32)).is_ok());
+        assert!(valid_shortcut(0, 0, Some(VK_XBUTTON2 as u32)).is_ok());
+        // Unknown mouse buttons are rejected.
+        assert!(valid_shortcut(0, 0, Some(0x07)).is_err());
+    }
+
+    #[test]
+    fn endpoint_validation_blocks_credentials_queries_and_plain_http() {
+        assert!(VoiceSettings::endpoint_url("https://api.openai.com/v1/responses").is_ok());
+        assert!(VoiceSettings::endpoint_url("http://127.0.0.1:8137/v1").is_ok(), "local HTTP allowed");
+        assert!(VoiceSettings::endpoint_url("http://api.example.com/v1").is_err(), "remote plain HTTP rejected");
+        assert!(VoiceSettings::endpoint_url("https://user:pass@api.example.com/v1").is_err());
+        assert!(VoiceSettings::endpoint_url("https://api.example.com/v1?key=1").is_err());
+        assert!(VoiceSettings::endpoint_url("https://api.example.com/v1#frag").is_err());
+        assert!(VoiceSettings::endpoint_url("https://api.example.com/").is_err(), "bare host without path rejected");
+        assert!(VoiceSettings::endpoint_url("https://api.example.com/v1\\x").is_err());
+        let origin = VoiceSettings::origin("https://API.Example.com:443/v1/responses").unwrap();
+        assert_eq!(origin, "https://api.example.com:443");
+        let origin = VoiceSettings::origin("http://localhost:8137/v1").unwrap();
+        assert_eq!(origin, "http://localhost:8137");
+    }
+
+    #[test]
+    fn validated_rejects_mismatched_shared_origins_and_bad_tiers() {
+        let mut value = settings();
+        value.shared_key = true;
+        value.asr_endpoint = "https://api.openai.com/v1/audio/transcriptions".into();
+        value.cleanup_endpoint = "https://api.deepseek.com/v1/responses".into();
+        assert!(value.validated().is_err(), "shared keys need one origin");
+
+        let mut value = settings();
+        value.cleanup_endpoint = "https://gateway.example.com/v1/responses".into();
+        value.cleanup_service_tier = "ultrafast".into();
+        assert!(value.validated().is_err(), "ultrafast needs the official endpoint");
+        value.cleanup_protocol = "responses".into();
+        value.cleanup_endpoint = "https://api.openai.com/v1/responses".into();
+        value.cleanup_model = "gpt-6.1-sol".into();
+        assert!(value.validated().is_ok());
+    }
+
+    #[test]
+    fn validated_dedups_and_bounds_the_dictionary() {
+        let mut value = settings();
+        value.dictionary = vec!["NuPhy".into(), "  NuPhy  ".into(), "".into(), "Nuphy Lab".into()];
+        let validated = value.validated().unwrap();
+        assert_eq!(validated.dictionary, vec!["NuPhy", "Nuphy Lab"]);
+
+        let mut value = settings();
+        value.dictionary = (0..101).map(|index| format!("词{index}")).collect();
+        assert!(value.validated().is_err(), "100 entries maximum");
+
+        let mut value = settings();
+        value.dictionary = vec!["bad\nword".into()];
+        assert!(value.validated().is_err(), "newlines rejected");
+    }
+
+    #[test]
+    fn cleanup_prompt_bounds_and_empty_rejections() {
+        assert!(VoiceSettings::validate_cleanup_prompt("   ").is_err());
+        assert!(VoiceSettings::validate_cleanup_prompt(&"好".repeat(16001)).is_err());
+        assert!(VoiceSettings::validate_cleanup_prompt("正常提示词").is_ok());
+    }
+
+    #[test]
+    fn key_accounts_bind_to_endpoint_origins() {
+        let mut value = settings();
+        value.cleanup_endpoint = "https://api.openai.com/v1/responses".into();
+        value.asr_endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions".into();
+        assert_eq!(key_account("cleanup", &value).unwrap(), "cleanup|https://api.openai.com:443");
+        assert_eq!(key_account("asr", &value).unwrap(), "asr|https://api.siliconflow.cn:443");
+        assert!(key_account("other", &value).is_err());
+
+        // Destination validation rejects stale origins.
+        let origins = serde_json::json!({"cleanup": "https://api.old.com:443"});
+        let new_keys = serde_json::json!({"cleanup": "sk-123"});
+        assert!(validate_key_destinations(&origins, &value, &new_keys).is_err());
+        let origins = serde_json::json!({"cleanup": "https://api.openai.com:443"});
+        assert!(validate_key_destinations(&origins, &value, &new_keys).is_ok());
+    }
+
+    #[test]
+    fn key_status_reflects_the_shared_key_flag() {
+        // Pure function; without a real credential store both read as absent.
+        let value = settings();
+        let status = key_status(&value);
+        assert_eq!(status["hasCleanupKey"], false);
+        assert_eq!(status["hasASRKey"], false);
+    }
+
+    const MOD_ALT_FLAG: u64 = 0x1;
 }

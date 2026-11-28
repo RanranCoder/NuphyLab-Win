@@ -45,6 +45,15 @@ pub fn microphones() -> Vec<(String, String)> {
     devices
 }
 
+/// The system default capture device's friendly name, or the no-device copy
+/// the UI special-cases into "未检测到设备".
+pub fn default_microphone_name() -> String {
+    match get_default_device(&Direction::Capture) {
+        Ok(device) => device.get_friendlyname().unwrap_or_default(),
+        Err(_) => "未检测到输入设备".to_string(),
+    }
+}
+
 fn select_device(uid: &str) -> Result<Device, String> {
     if uid.is_empty() {
         return get_default_device(&Direction::Capture).map_err(|error| format!("未找到可用的录音设备：{error}"));
@@ -179,4 +188,64 @@ pub fn wav_bytes(samples: &[f32]) -> Vec<u8> {
     wav.extend_from_slice(&data_len.to_le_bytes());
     wav.extend_from_slice(&pcm);
     wav
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_header_matches_the_canonical_16k_mono_layout() {
+        let samples = [0.0f32, 0.5, -0.5, 1.0];
+        let wav = wav_bytes(&samples);
+        assert_eq!(wav.len(), 44 + 8);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()), 36 + 8);
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[12..16], b"fmt ");
+        assert_eq!(u32::from_le_bytes(wav[16..20].try_into().unwrap()), 16);
+        assert_eq!(u16::from_le_bytes(wav[20..22].try_into().unwrap()), 1); // PCM
+        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 1); // mono
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), TARGET_RATE as u32);
+        assert_eq!(u32::from_le_bytes(wav[28..32].try_into().unwrap()), TARGET_RATE as u32 * 2);
+        assert_eq!(u16::from_le_bytes(wav[32..34].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(wav[34..36].try_into().unwrap()), 16);
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 8);
+        // Half scale encodes near 16383.
+        let pcm = i16::from_le_bytes(wav[46..48].try_into().unwrap());
+        assert!((16300..=16383).contains(&pcm.abs()), "0.5 encodes to {pcm}");
+    }
+
+    #[test]
+    fn resample_linear_downsamples_with_carried_phase() {
+        let mut phase = 0.0f64;
+        let mut output = Vec::new();
+        // 48 kHz → 16 kHz: exactly every third sample.
+        let input: Vec<f32> = (0..30).map(|index| index as f32).collect();
+        resample_linear(&input, 48000, 16000, &mut phase, &mut output);
+        assert_eq!(output, vec![0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0]);
+        assert!(phase.abs() < 1e-9, "whole-ratio resampling carries no phase");
+
+        // Interleaved chunks preserve continuity through the carried phase.
+        let mut output = Vec::new();
+        let mut phase = 0.0f64;
+        let input: Vec<f32> = (0..16).map(|index| index as f32).collect();
+        resample_linear(&input, 24000, 16000, &mut phase, &mut output);
+        let first_len = output.len();
+        resample_linear(&input, 24000, 16000, &mut phase, &mut output);
+        // Both halves produce the same count (phase continuity), values rise.
+        assert_eq!(output.len(), first_len * 2);
+        assert!(output[first_len] > output[0], "later samples interpolate upward");
+    }
+
+    #[test]
+    fn same_rate_resampling_is_a_passthrough() {
+        let input: Vec<f32> = (0..10).map(|index| index as f32 / 10.0).collect();
+        let mut phase = 1.5f64; // untouched on passthrough
+        let mut output = Vec::new();
+        resample_linear(&input, 16000, 16000, &mut phase, &mut output);
+        assert_eq!(output, input);
+        assert_eq!(phase, 1.5);
+    }
 }

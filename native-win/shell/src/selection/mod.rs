@@ -236,7 +236,7 @@ impl SelectionHandle {
 }
 
 /// Spawns the selection worker.
-pub fn spawn(data_dir: &Path, log: Arc<WorkerLog>, proxy: EventLoopProxy<UserEvent>, shared: SharedSelection) -> SelectionHandle {
+pub fn spawn(data_dir: &Path, log: Arc<WorkerLog>, proxy: EventLoopProxy<UserEvent>, shared: SharedSelection) -> (SelectionHandle, SharedCore) {
     let core: SharedCore = Arc::new(Mutex::new(SelectionCore::open(data_dir)));
     {
         // Initial hook configuration from the persisted shell config.
@@ -251,7 +251,7 @@ pub fn spawn(data_dir: &Path, log: Arc<WorkerLog>, proxy: EventLoopProxy<UserEve
         .name("selection-worker".into())
         .spawn(move || worker_loop(worker_core, worker_handle, shared, receiver, log, proxy))
         .expect("selection worker thread");
-    handle
+    (handle, core)
 }
 
 fn worker_loop(

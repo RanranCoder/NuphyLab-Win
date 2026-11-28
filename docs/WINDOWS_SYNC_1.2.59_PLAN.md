@@ -168,7 +168,7 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 | S3 | UI 层 22 新 + 接线 | 已完成 | c179e8b | 桥 shim 占位拒绝；settings-about-updates.test 已恢复 |
 | S4 | 固件 2.0.0.7（HIDBridge） | 已完成 | 129e2b7 | F4 键位租约不移植（macOS 专属） |
 | S5 | 侧灯状态模式（HIDBridge journal） | 已完成 | 5bbc86b | B3 画面跟随废弃，切 sideOnly 所有权模型 |
-| S6 | 语音输入 Win 原生 | 未开始 | | |
+| S6 | 语音输入 Win 原生 | 已完成 | 第 1–3 批 | 第 3 批：LL 键鼠钩子/快捷键录制/冲突检查/分块转写/state 推送（file 转写，realtime 降级） |
 | S7a | 我的指令 + 智能剪贴板 + 屏幕感知（server/UI） | 未开始 | | |
 | S7b | 取色器 + 语音控制 + 回放（Win 原生，含降级决策） | 未开始 | | 回放已确认 MF 编码 |
 | S8 | Pocket 磁盘管理 + 暂存台 + KeyBuddy | 未开始 | | Win 重设计 |
@@ -213,6 +213,8 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 - 偏离计划：①DeepSeek ASR 音频格式校验按 Win 侧统一输出 16bit WAV（Mac 校验 wav/ogg，Win 恒 wav 天然满足，错误分支保留）②clipboard 粘贴不回滚（Mac 粘贴后恢复剪贴板，Win 留文案标注 1.2.49 复制回退语义）
 - 验证：cargo check 过（9 个未接线警告）；voice-input-ui + sidebar-runtime 20/20 过
 - 偏离计划：①realtime 流式转写按计划降级为 file 模式（asrMode 保留字段，捕获时按 file 处理）②speculativeCleanup 预取随 realtime 降级暂缓 ③Win 快捷键语义改用 VK 码 + MOD_* flags（Mac Carbon 码不适用），校验保留 Esc/CapsLock/鼠标左右中键禁止
+
+### S5 执行记录（2026-11-28，侧灯 sideOnly lease，补记详细内容）
 - 完成内容：侧灯所有权模型切换到 Mac 1.2.59 sideOnly lease——
   - journal.rs：LightingBackup.sideOnly 字段 + schema 2（side-only 租约无 customColors；legacy schema-1 读者拒收 schema 2）
   - protocol.rs：新增 owned_state_matches（22 字节键盘自有段 17..22 与 alias byte 5 按 observed 保留；restore/arm 写验证从全字节 states_match 换为 owned 比较，补齐 Win 1.2.47 移植缺口）
@@ -223,6 +225,20 @@ node scripts/copy-native-win.mjs           # 构建后产物拷贝（打包前�
 - 测试：恢复 agent-side-service.test.mjs（37/37）、connection-wake-service 4 处 win32 skip、codex-whole 1 处；改写 B3 契约测试为 1.2.59 所有权语义（side-sync 4 项、main-recovery 3 项 arm→mute→paint 时序、lighting-power 睡眠 mute、arcade 2 项、trigger 2 项、lighting-ownership 按模式区分 mute/保留）；connection-wake fixture 种子 LEGACY codexCommandIds 跳过 helper 注入（Win server tick 与注入竞争会取消 wake，值保持一致）
 - 验证：cargo test 10/10；npm test 1053 项（1033 过 / 0 失败 / 20 跳过）/ cargo check 过
 - 偏离计划：①board-sleep-lease（F3/F5）与 armConnectionWake 的 Rust 原生实现不落地：Win capabilities 不暴露 connectionWake/boardSleepLease，server 层 hardware.arm/restore 的调用经 capability 门控降级（真机项记入阶段 B RELEASE_QA）；fake 层已完整模拟链路，connection-wake-service 全量走 fake 壳②restore(expectedProfile) 对断连设备抛 DEVICE_NOT_FOUND 并保留 journal（Mac 1.2.59 fence 语义），替代 Win 1.2.47 的静默重连恢复；currentProfile 显式恢复路径不变③restore 写验证由 states_match 切换为 owned_state_matches（ownedStateMatches 在 Mac 1.2.47 已存在，属 S5 重构传递性依赖）④muteGameSide 的 win32 分支删除后，agent 主画布/游戏/触发/音频/睡眠共用电量黑 mute，编辑器 static/animation（editorId）保留侧灯原状——对应 Mac agentLightingPauseReason 的 editing 语义
+
+### S6 第 3 批执行记录（2026-11-28）
+- 完成内容：语音输入 Win 原生批收官——
+  - hotkeys.rs（新 ~430 行）：独立 WH_KEYBOARD_LL + WH_MOUSE_LL 双钩子（单线程托管，pocket/dragconvert/selection 模式）；键盘 VK+MOD_* 精确匹配（extra modifier 含 Win 键一律不触发）、鼠标 XBUTTON1/2+修饰键；LLKHF_INJECTED 过滤（自身粘贴/HIDBridge 注入不触发）；纯匹配器 handle_key_event/handle_mouse_event + 6 个单测
+  - 快捷键录制闭环：recordShortcut → 钩子录制会话（吞键，Esc 取消，XBUTTON1/2 可录）→ Op::Recorded → apply_shortcut（valid_shortcut → conflict_issue → validated → 落盘 → sync_hook_config 重新布防）；15s 看门狗 Op::RecordTimeout；setShortcut 直接载荷路径
+  - 冲突检查（VoiceConflictPolicy.issue 精简平价）：无修饰键撞 codex 槽位（「此快捷键已用于 AI 助手…」）、键盘组合同 trigger+同修饰撞智能框选（「此快捷键已用于智能框选…」）；selection::spawn 改为返回 (handle, core) 供 voiceinput::ConflictContext 读取
+  - mod.rs：setMicrophone 落盘（uid="" 系统默认 / 显式 uid 须在枚举列表）、openAlibabaKeyHelp 打开阿里云帮助页、armInputTest 5s 定时真实插入「语音输入测试」（Op::InputTestFire 带代际校验）、Esc 取消 pending 会话（cancel_enabled 门控）
+  - state 快照补齐：microphones.devices/defaultName/selectedAvailable（busy 期跳过 WASAPI 枚举）、level/elapsed 从 CaptureHandle 原子量接入、shortcutLabel（Ctrl+Alt+Shift+键名 / 鼠标侧键 1/2）、permissions.microphone 按设备存在性
+  - state 推送：UserEvent::VoiceStateChanged → 主线程组 snapshot 派发 `nuphylab:voice-input-state` CustomEvent（emit() 平价）；worker 循环改 recv_timeout(250ms) 录音期 4Hz 电平表推送；快捷键触发的录音无需页面请求即可更新 UI
+  - api.rs 分块转写（VoiceAudioChunks 平价）：seconds_per_request（openai 480/siliconflow 900/deepseek 115/alibaba 140/默认 115）、plan_chunks_in（预算窗末 10s 静音切点 20ms 窗 RMS+峰值阈值，16 连续静音窗回退 7 窗；无静音强制切+600ms 重叠）、join_parts（仅重叠切 ≥6 字符边缘去重，独立语句不合并）、transcribe_samples（≤1 块走原路；多块并发 2、按序保真、任一失败不返回部分结果）
+  - 修 batch-2 遗留：send() 补 Content-Type（multipart/JSON 此前未发送，内容类型函数写而未接）；DeepSeek ASR 无条件报错改为按 Win 恒 WAV 放行（Mac 仅拒非 wav/ogg）
+  - 单测 +24：settings 校验（快捷键保留键/端点凭据查询纯 HTTP、共享 Key 源一致性、tier 规则、词库去重上限、prompt 上限、keyAccount/origin 绑定）、api（分块预算/静音切/强制重叠切/join 去重与换行/base64 已知向量/responses+chat 解析正反例）、capture（WAV 44 字节头逐字段/重采样整比+跨块相位连续/同采样率直通）、hotkeys（精确修饰匹配/防重触发/侧键触发/录制键与 Esc/侧键录制）
+- 验证：cargo test 162 过（hidbridge 10 + keymap 6 + shell 146，voiceinput 新增 24）；cargo check 零警告；npm test 1053 项（1032 过 / 1 flake / 20 跳过）——唯一失败 lighting-ownership「editor work keeps its side strip」为全量并发时序 flake（单跑 6/6 全过，与 S5 记录模式一致）；voice-input-ui 20/20、sidebar-features 16/16 单独复跑确认
+- 偏离计划：①冲突检查不含 pocket 前缀（Win 前缀持有模型不同，记入降级清单）②shortcutLabel 鼠标侧键名用中文固定串（Win 语义 VK 码无 Mac Carbon 名可复用；键盘组合 Ctrl/Alt/Shift 双语通用）③openAccessibility Win 无对应权限概念保持 no-op（UI permissions.accessibility 恒 true）④requestMicrophone 恒成功（桌面应用无麦克风权限弹窗），按设备存在性上报 authorized/denied ⑤F 键修饰组合在 settings 校验层禁止（batch-2 语义保留：裸 F 键合法，由冲突检查拦 codex 占用）⑥Op::ServerReady/server 字段移除（Win 语音 API 壳内直连，不经 server 转发）
 
 ```
 ### S1 执行记录（日期）

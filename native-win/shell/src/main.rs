@@ -68,6 +68,9 @@ pub enum UserEvent {
     /// Updater state changed (worker thread → UI thread): pushes the fresh
     /// status snapshot into the page as a `nuphylab:app-update` event.
     UpdateChanged,
+    /// Voice Input state changed (worker thread → UI thread): pushes the
+    /// fresh snapshot into the page as a `nuphylab:voice-input-state` event.
+    VoiceStateChanged,
     /// The installer is verified and staged: run the graceful-quit chain and
     /// hand over to Inno Setup after the worker exits.
     UpdateInstallReady { setup: String },
@@ -259,6 +262,7 @@ fn begin_terminate(
     pocket_hook: &mut pocket::PocketHook,
     drag_hook: &mut dragconvert::trigger::DragHook,
     selection_hook: &mut selection::hook::SelectionHook,
+    voice_hook: &mut voiceinput::hotkeys::VoiceHook,
     worker_slot: &WorkerSlot,
     worker_exited: &Arc<AtomicBool>,
     webview_slot: &Rc<RefCell<Option<WebView>>>,
@@ -283,6 +287,7 @@ fn begin_terminate(
     pocket_hook.stop();
     drag_hook.stop();
     selection_hook.stop();
+    voice_hook.stop();
     if let Some(webview) = webview_slot.borrow().as_ref() {
         let _ = webview.evaluate_script(
             "window.__AIR_EXITING__ = true; window.dispatchEvent(new Event('nuphylab:shutdown'));",
@@ -492,7 +497,7 @@ fn main() {
     // Smart Selection: shared hook runtime + worker thread + the overlay
     // (fullscreen region selector) and answer panel windows.
     let selection_shared = selection::hook::SharedSelection::new(std::sync::Mutex::new(selection::hook::SelectionRuntime::new()));
-    let selection_handle = selection::spawn(&data_dir, log.clone(), proxy.clone(), selection_shared.clone());
+    let (selection_handle, selection_core) = selection::spawn(&data_dir, log.clone(), proxy.clone(), selection_shared.clone());
     let mut selection_hook = selection::hook::SelectionHook::new(selection_shared.clone());
     let mut selection_overlay = selection::overlay::Overlay::create(&event_loop);
     let mut selection_panel = selection::panel::Panel::create(&event_loop, selection_handle.sender());
@@ -501,8 +506,14 @@ fn main() {
     let (updater_handle, updater_core) = updater::spawn(&data_dir, log.clone(), proxy.clone());
 
     // Voice Input: settings/credential worker; the capture pipeline wires into
-    // this worker's session loop (S6 milestone: file transcription).
-    let voice_handle = voiceinput::spawn(&data_dir, log.clone(), proxy.clone());
+    // this worker's session loop (S6 milestone: file transcription). The
+    // conflict context feeds shortcut validation (selection + codex slots).
+    let conflicts = Arc::new(voiceinput::ConflictContext {
+        selection: selection_core.clone(),
+        hotkeys: hotkeys.clone(),
+    });
+    let voice = voiceinput::spawn(&data_dir, log.clone(), proxy.clone(), conflicts);
+    let mut voice_hook = voiceinput::hotkeys::VoiceHook::new(voice.hook_runtime.clone());
 
     let mut tray = match tray_icon {
         Some(icon) => {
@@ -578,7 +589,8 @@ fn main() {
                 drag_hook.start(&drag_core);
                 selection_handle.send(selection::Op::ServerReady { base: url.clone(), token: state.lock().unwrap().token.clone() });
                 selection_hook.start(selection_handle.sender());
-                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice_handle.clone()) {
+                voice_hook.start(voice.handle.sender());
+                match webview::build(&window, &url, hotkeys.clone(), state.clone(), proxy.clone(), log.clone(), webview_slot.clone(), pocket_handle.clone(), drag_handle.clone(), selection_handle.clone(), updater_handle.clone(), voice.handle.clone()) {
                     Ok(webview) => {
                         if devtools {
                             webview.open_devtools();
@@ -703,13 +715,25 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                     let _ = webview.evaluate_script(&script);
                 }
             }
+            Event::UserEvent(UserEvent::VoiceStateChanged) => {
+                // Push the fresh voice-input snapshot into the page; the panel
+                // listens for `nuphylab:voice-input-state` events (level meter
+                // and phase updates ride these, emit() parity).
+                if let Some(webview) = webview_slot.borrow().as_ref() {
+                    let status = voiceinput::state_snapshot(&voice.core);
+                    let script = format!(
+                        "window.dispatchEvent(new CustomEvent('nuphylab:voice-input-state',{{detail:{status}}}));"
+                    );
+                    let _ = webview.evaluate_script(&script);
+                }
+            }
             Event::UserEvent(UserEvent::UpdateInstallReady { setup }) => {
                 // Stage the installer, then run the graceful-quit chain: the
                 // server restores the keyboard first, the worker exits, and
                 // only then does the shell hand over to Inno Setup.
                 pending_setup = Some(setup);
                 log.append(format!("[updater] installer verified and staged; beginning graceful exit\n").as_bytes());
-                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
+                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
             }
             Event::UserEvent(UserEvent::PowerChanged { sleeping }) => {
                 // AppHost.willSleep parity: stop capture before the machine
@@ -758,7 +782,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                         }
                     }
                 }
-                TrayAction::Quit => begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy),
+                TrayAction::Quit => begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy),
             },
             Event::UserEvent(UserEvent::WorkerExited { code }) => {
                 worker_exited.store(true, Ordering::SeqCst);
@@ -830,7 +854,7 @@ Windows 11 ships it). Open the official download page? After installing, run NuP
                 }
             }
             Event::UserEvent(UserEvent::QaAutoQuit) => {
-                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
+                begin_terminate(&state, &hotkeys, &mut hotkey_engine, &mut pocket_hook, &mut drag_hook, &mut selection_hook, &mut voice_hook, &worker_slot, &worker_exited, &webview_slot, &log, &proxy);
             }
             Event::WindowEvent { window_id, event: WindowEvent::Focused(focused), .. } if window_id == window.id() => {
                 // applicationDidBecomeActive/ResignActive parity: the editor
