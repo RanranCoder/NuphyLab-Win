@@ -1,0 +1,10 @@
+NUPHY-RELEASE-NOTES 1
+version:1.2.61
+[zh-CN]
+适配深色模式：设置 → 通用 → 外观可切换浅色、深色或跟随系统，侧栏、页面、表单、弹窗与状态颜色全站跟随，键盘与灯效外观保持不变。
+声音律动页改版：律动设置移至键盘舞台下方并铺满整行，声音来源与律动效果改为外显按钮，可直接点击切换，不再需要展开下拉菜单。
+其余功能与 v1.2.60 相同。
+[en]
+Dark appearance: Settings → General → Appearance now offers Light, Dark or Follow System, and the sidebar, pages, forms, dialogs and status colors follow it across the app while keyboard and lighting artwork keep their identity.
+Audio-reactive page redesign: rhythm settings moved below the keyboard stage and span the full row; sound sources and rhythm effects are exposed as buttons you can click directly instead of opening dropdowns.
+Everything else matches v1.2.60.

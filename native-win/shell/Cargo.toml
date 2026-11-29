@@ -3,7 +3,7 @@ name = "shell"
 # Kept in lockstep with the root package.json version (the Windows appcast and
 # the installer AppVersion come from there); env!("CARGO_PKG_VERSION") is the
 # shell's own build version reported to the in-app updater.
-version = "1.2.60"
+version = "1.2.61"
 edition = "2021"
 build = "build.rs"
 
