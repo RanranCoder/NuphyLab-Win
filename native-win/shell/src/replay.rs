@@ -133,6 +133,13 @@ impl ReplayShared {
         ReplayShared { ring: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false) }
     }
 
+    /// Clears the stop flag for a new capture session. The flag stays raised
+    /// after the previous thread acknowledges a stop, so every restart must
+    /// re-arm the shared ring explicitly.
+    fn rearm(&self) {
+        self.stop.store(false, Ordering::SeqCst);
+    }
+
     /// Pushes one frame and drops entries past the age/count/byte bounds
     /// (pure logic exercised by the tests through this helper).
     fn push(&self, frame: Frame, now: Instant) {
@@ -496,6 +503,7 @@ fn start_capture(state: &mut ReplayState, ops: &Sender<Op>, log: Arc<WorkerLog>)
         return;
     };
     let shared = state.shared.clone();
+    shared.rearm();
     let ops = ops.clone();
     let log = log.clone();
     std::thread::Builder::new()
@@ -759,6 +767,14 @@ mod tests {
         let ring = shared.ring.lock().unwrap();
         assert_eq!(ring.len(), 1);
         assert_eq!(ring.back().unwrap().jpeg.len(), RING_MAX_BYTES);
+    }
+
+    #[test]
+    fn a_stopped_ring_rearms_for_the_next_capture() {
+        let shared = ReplayShared::new();
+        shared.stop.store(true, Ordering::SeqCst);
+        shared.rearm();
+        assert!(!shared.stop.load(Ordering::SeqCst), "a restart clears the previous stop");
     }
 
     #[test]

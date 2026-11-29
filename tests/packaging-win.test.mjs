@@ -44,7 +44,7 @@ test('the ISCC OutputFile directive carries no extension',()=>{
 });
 test('the layout spec covers the files the shell and server resolve at runtime',()=>{
  const paths=LAYOUT_SPEC.map(entry=>entry.path);
- for(const required of ['NuPhyLab.exe','WebView2Loader.dll','runtime/node.exe','runtime/LICENSE.node','bin/HIDBridge.exe','server','shared','hooks','ui/dist'])
+ for(const required of ['NuPhyLab.exe','WebView2Loader.dll','runtime/node.exe','runtime/LICENSE.node','bin/HIDBridge.exe','server','shared','hooks','assets/typing-sounds','assets/voice-input','ui/dist'])
   assert.ok(paths.includes(required),required);
 });
 
