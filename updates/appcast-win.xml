@@ -5,6 +5,25 @@
         <link>https://github.com/RanranCoder/NuphyLab-Win</link>
         <description>Windows update feed for the NuPhyLab in-app updater.</description>
     <item>
+        <title>1.2.60</title>
+        <pubDate>Sun, 29 Nov 2026 10:19:54 +0000</pubDate>
+        <link>https://github.com/RanranCoder/NuphyLab-Win</link>
+        <sparkle:version>1.2.60</sparkle:version>
+        <sparkle:shortVersionString>1.2.60</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>10.0</sparkle:minimumSystemVersion>
+        <description sparkle:format="plain-text"><![CDATA[NUPHY-RELEASE-NOTES 1
+version:1.2.60
+[zh-CN]
+修复 Windows 安装包未包含语音输入内置服务商与默认整理提示词的问题（assets/voice-input 未被打包），安装后即可直接选择内置服务。
+修复「刚刚怎么了」在停止录制或系统睡眠唤醒后无法再次开启的问题。
+其余功能与 v1.2.59 相同。
+[en]
+Fixed the Windows package missing the built-in Voice Input service presets and the default cleanup prompt (assets/voice-input was not packaged), so the built-in services are available right after installation.
+Fixed Instant Replay failing to start again after stopping or after sleep/wake.
+Everything else matches v1.2.59.]]></description>
+        <enclosure url="https://github.com/RanranCoder/NuphyLab-Win/releases/download/v1.2.60/NuPhyLab-win-x64-v1.2.60-setup.exe" length="36619899" type="application/octet-stream" sparkle:edSignature="k7foFaFUlXmjsXHLqqqN9QLGrT8tp5ZLZgPYjTY5W6VKqK5jTZHVgTDjk3MzZqv+bEpk1vhFnr1xp7k/nKOzAQ==" sparkle:sha256="ebd41df0037395c3f69400d2271f2426833cabedb937e538f499e85e963555d1"/>
+    </item>
+<item>
         <title>1.2.59</title>
         <pubDate>Sat, 28 Nov 2026 21:01:16 +0000</pubDate>
         <link>https://github.com/RanranCoder/NuphyLab-Win</link>

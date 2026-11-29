@@ -1,0 +1,10 @@
+NUPHY-RELEASE-NOTES 1
+version:1.2.60
+[zh-CN]
+修复 Windows 安装包未包含语音输入内置服务商与默认整理提示词的问题（assets/voice-input 未被打包），安装后即可直接选择内置服务。
+修复「刚刚怎么了」在停止录制或系统睡眠唤醒后无法再次开启的问题。
+其余功能与 v1.2.59 相同。
+[en]
+Fixed the Windows package missing the built-in Voice Input service presets and the default cleanup prompt (assets/voice-input was not packaged), so the built-in services are available right after installation.
+Fixed Instant Replay failing to start again after stopping or after sleep/wake.
+Everything else matches v1.2.59.
