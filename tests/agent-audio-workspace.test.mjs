@@ -21,7 +21,7 @@ async function environment(mode){
   const args=[],commands=[];let returned=0;
   const workspace={mode,style:{'--workspace-available-height':'460px','--workspace-keyboard-width':'600px','--workspace-header-height':'54px'},previewAway:mode==='flow',returnToKeyboard:()=>{returned++;},gridRef:{current:null},stageRef:{current:null},keyboardRef:{current:null},auxiliaryRef:{current:null},headerRef:{current:null}};
   const ui=createVMEnvironment({
-    'lucide-react':Object.fromEntries(['Play','Square','Moon','ArrowUp','AudioLines','SlidersHorizontal','ArrowUpRight','ShieldCheck','RotateCcw','ChevronRight'].map(name=>[name,stub(name)])),
+    'lucide-react':Object.fromEntries(['Play','Square','Moon','ArrowUp','AudioLines','SlidersHorizontal','ArrowUpRight','ShieldCheck','RotateCcw','ChevronRight','Monitor','MonitorPlay','Mic','Check'].map(name=>[name,stub(name)])),
     '../../shared/agent-lighting-view.mjs':view,'../../shared/codex-lighting.mjs':codex,'../../shared/claude-lighting.mjs':claude,'../../shared/codex-keys.mjs':codexKeys,'../../shared/claude-keys.mjs':claudeKeys,'../../shared/layout.mjs':layouts,'../../shared/render-animation.mjs':rendering,
     '../../shared/device-status.mjs':{lightingUnavailableMessage:()=>''},'../../shared/audio-effects.mjs':{AUDIO_EFFECTS},
     './AgentSideLighting':{AgentLightingZone:stub('AgentLightingZone'),AgentSideLighting:stub('AgentSideLighting')},
@@ -59,7 +59,11 @@ for(const mode of ['split','flow'])test(`actual Audio ${mode} measures footer in
   const core=byClass(instance,'audio-workspace-core'),keyboard=byClass(instance,'audio-workspace-keyboard'),aux=byClass(instance,'audio-workspace-aux');
   assert.equal(core.props.ref,f.workspace.stageRef);assert.equal(keyboard.props.ref,f.workspace.keyboardRef);assert.equal(aux.props.ref,f.workspace.auxiliaryRef);
   assert.ok(contains(core,keyboard));assert.equal(contains(core,aux),false);assert.ok(contains(aux,byClass(instance,'audio-v5-footer')));assert.ok(contains(aux,byClass(instance,'audio-v5-brightness')));
-  assert.ok(byClass(instance,'audio-v5-properties'));assert.equal(f.args.at(-1).aspectRatio,959/384);
+  const properties=byClass(instance,'audio-v5-properties');
+  assert.equal(contains(core,properties),false);
+  assert.equal(walkAll(byClass(instance,'audio-v5-source-picker'),entry=>entry.type==='button').length,2);
+  assert.equal(walkAll(byClass(instance,'audio-v5-effect-picker'),entry=>entry.type==='button').length,AUDIO_EFFECTS.length);
+  assert.equal(f.args.at(-1).aspectRatio,959/384);assert.equal(f.args.at(-1).reservedWidth,0);
   const back=walkAll(instance.tree,entry=>entry.props?.['data-workspace-navigation']);assert.equal(back.length,mode==='flow'?1:0);if(back.length)back[0].props.onClick();assert.deepEqual(f.commands,[]);
   const start=node(instance,entry=>entry.type?.name==='Button'&&textOf(entry)==='开始律动');assert.equal(start.props.disabled,false);
   instance.update({state:state('codex',layouts.kickLayout),layout:layouts.kickLayout,command:f.command});assert.equal(f.args.at(-1).aspectRatio,1009/440);instance.unmount();assert.deepEqual(f.commands,[]);

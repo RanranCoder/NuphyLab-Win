@@ -2,10 +2,10 @@
 .music-lab .ml-panel-readout {
   min-inline-size: 4.5ch;
   padding: 3px 7px;
-  border: 1px solid #e5e5e5;
+  border: 1px solid var(--line);
   border-radius: 5px;
-  background: #fafafa;
-  color: #303030;
+  background: var(--wash);
+  color: var(--ink);
   font-size: 11px;
   font-weight: 550;
   font-variant-numeric: tabular-nums;
@@ -35,10 +35,10 @@
 
 @media (forced-colors: none) {
   .music-lab input.ml-panel-fader[type="range"] {
-    --ml-fader-knob: #262626;
-    --ml-fader-major: #919191;
-    --ml-fader-minor: #bdbdbd;
-    --ml-fader-rail: #d4d4d4;
+    --ml-fader-knob: var(--solid);
+    --ml-fader-major: var(--muted);
+    --ml-fader-minor: var(--muted-faint);
+    --ml-fader-rail: var(--track);
 
     -webkit-appearance: none;
     appearance: none;
@@ -75,7 +75,7 @@
     height: 16px;
     border: 0;
     border-radius: 2px;
-    background: linear-gradient(#fff, #fff) center / 1px 8px no-repeat var(--ml-fader-knob);
+    background: linear-gradient(var(--solid-ink), var(--solid-ink)) center / 1px 8px no-repeat var(--ml-fader-knob);
   }
 
   .music-lab input.ml-panel-fader[type="range"]::-moz-range-thumb {
@@ -83,11 +83,11 @@
     height: 16px;
     border: 0;
     border-radius: 2px;
-    background: linear-gradient(#fff, #fff) center / 1px 8px no-repeat var(--ml-fader-knob);
+    background: linear-gradient(var(--solid-ink), var(--solid-ink)) center / 1px 8px no-repeat var(--ml-fader-knob);
   }
 
   .music-lab input.ml-panel-fader[type="range"]:hover:not(:disabled) {
-    --ml-fader-knob: #111;
-    --ml-fader-major: #777;
+    --ml-fader-knob: var(--ink);
+    --ml-fader-major: var(--secondary);
   }
 }

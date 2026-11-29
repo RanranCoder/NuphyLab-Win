@@ -13,7 +13,7 @@
 .lab-v5 .studio-v5[data-workspace-layout="flow"] .v5-studio-grid { grid-template-columns:minmax(0,1fr); }
 .lab-v5 .studio-v5[data-workspace-layout="flow"] .v5-studio-grid > .v5-properties { min-height:0; max-height:none; overflow:visible; }
 .lab-v5 .studio-v5[data-workspace-layout="flow"] .v5-paint-properties > .v8-animation-palette { grid-column:1/-1; }
-.lab-v5 .studio-v5[data-workspace-layout="flow"] > .v5-work-row { position:sticky; top:0; z-index:4; height:auto; min-height:54px; flex-wrap:wrap; padding-bottom:12px; gap:12px 20px; background:#fff; }
+.lab-v5 .studio-v5[data-workspace-layout="flow"] > .v5-work-row { position:sticky; top:0; z-index:4; height:auto; min-height:54px; flex-wrap:wrap; padding-bottom:12px; gap:12px 20px; background:var(--panel); }
 .lab-v5 .studio-v5[data-workspace-layout="flow"] .v5-work-actions { max-width:100%; flex-wrap:wrap; }
 .lab-v5 .studio-v5[data-workspace-layout="flow"] .v5-workspace-core > .v5-keyboard { width:100%; }
 .lab-v5 .studio-v5[data-workspace-layout] .v5-workspace-return { min-width:0; }

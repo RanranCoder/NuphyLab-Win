@@ -8,6 +8,14 @@
   --v7-muted:var(--semantic-muted-v7);
   --v7-error:var(--semantic-error-v7);
 }
+/* Dark appearance: semantic text follows the shared palette so helper copy keeps
+   its contrast while error surfaces stay legible against a dark panel. */
+:root[data-os-theme="dark"] {
+  --semantic-required-v7:var(--ink);
+  --semantic-muted-v7:var(--muted);
+  --semantic-error-v7:var(--danger-text);
+  --semantic-inverse-v7:#171716;
+}
 
 /* Normal helper text on the approved white/light-grey surfaces. */
 .lab-v5 .sidebar-output>span,

@@ -11,9 +11,14 @@
 .lab-v5 :is(.agent-light-page,.audio-v5)[data-workspace-layout="split"] :is(.agent-workspace-keyboard,.audio-workspace-keyboard){width:var(--workspace-keyboard-width);max-width:100%}
 .lab-v5 .agent-light-page[data-workspace-layout="flow"] .agent-light-grid,.lab-v5 .audio-v5[data-workspace-layout="flow"] .audio-v5-grid{grid-template-columns:minmax(0,1fr);align-items:start}
 .lab-v5 .agent-light-page[data-workspace-layout="flow"] .agent-light-inspector,.lab-v5 .audio-v5[data-workspace-layout="flow"] .audio-v5-properties{height:auto;min-height:0;max-height:none;overflow:visible}
-.lab-v5 .agent-light-page[data-workspace-layout="flow"]>.agent-light-heading,.lab-v5 .audio-v5[data-workspace-layout="flow"]>.audio-work-row{position:sticky;top:0;z-index:4;height:auto;min-height:54px;flex-wrap:wrap;padding-block:8px 12px;background:#fff}
+.lab-v5 .agent-light-page[data-workspace-layout="flow"]>.agent-light-heading,.lab-v5 .audio-v5[data-workspace-layout="flow"]>.audio-work-row{position:sticky;top:0;z-index:4;height:auto;min-height:54px;flex-wrap:wrap;padding-block:8px 12px;background:var(--panel)}
 .lab-v5 :is(.agent-light-page,.audio-v5)[data-workspace-layout="flow"] :is(.agent-workspace-keyboard,.audio-workspace-keyboard){width:100%}
 
 /* Approved long-label repair: preserve text and grow the existing row. */
 .lab-v5 .agent-light-inspector .status-color-button{gap:8px;min-height:32px;height:auto;padding-block:6px}
 .lab-v5 .agent-light-inspector .status-color-button>span:not(.status-color-swatch){flex:1;min-width:0;line-height:18px;white-space:normal}
+
+/* Windows audio workspace: the tuning card sits below the stage in both modes,
+   so the stage owns the full width and the card never becomes a side scroller. */
+.lab-v5 .audio-v5[data-workspace-layout] .audio-v5-grid{grid-template-columns:minmax(0,1fr);gap:20px;align-items:start}
+.lab-v5 .audio-v5[data-workspace-layout] .audio-v5-properties{height:auto;min-height:0;max-height:none;overflow:visible;scroll-padding:0}

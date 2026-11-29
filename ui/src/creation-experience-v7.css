@@ -1,9 +1,9 @@
 /* Approved UX02/UX03 additions; existing input events and output gates stay intact.
    The app context makes creation layout beat later-loaded legacy Studio rules. */
-.v7-color-value-help,.v7-scope-help,.v7-output-help,.v7-agent-brightness-help { color:var(--v7-muted,#6b6b6b); font-size:11.5px; font-weight:400; line-height:19px; overflow-wrap:anywhere; }
+.v7-color-value-help,.v7-scope-help,.v7-output-help,.v7-agent-brightness-help { color:var(--v7-muted,var(--muted)); font-size:11.5px; font-weight:400; line-height:19px; overflow-wrap:anywhere; }
 .continuous-color .v7-color-value-help { margin:16px 0 0; }
 .lab-v5 .studio-v5 .v7-color-scope-field { min-width:0; }
-.lab-v5 .studio-v5 .v7-color-scope-field > label { display:block; color:var(--v7-muted,#6b6b6b); font-size:11.5px; line-height:19px; margin-bottom:8px; }
+.lab-v5 .studio-v5 .v7-color-scope-field > label { display:block; color:var(--v7-muted,var(--muted)); font-size:11.5px; line-height:19px; margin-bottom:8px; }
 .lab-v5 .studio-v5 .v7-scope-help { margin:4px 0 0; }
 .lab-v5 .studio-v5 .v5-paint-properties { min-height:490px; }
 .lab-v5 .studio-v5 .v5-paint-properties .continuous-color { margin-top:12px; }
@@ -14,8 +14,8 @@
 .v7-output-help p { margin:0; }
 .lab-v5 .studio-v5 .v7-output-controls > .text-button,.audio-v5 .v7-output-controls > button { grid-column:auto; margin:0 0 0 auto; padding:0; }
 .lab-v5 .studio-v5 .v7-sync-hold { margin:-8px 0 16px; font-size:11.5px; line-height:19px; overflow-wrap:anywhere; }
-.lab-v5 .studio-v5 .v7-sync-hold p { margin:0; color:var(--v7-required,#333); }
-.lab-v5 .studio-v5 .v7-sync-hold p + p { margin-top:2px; color:var(--v7-muted,#6b6b6b); }
+.lab-v5 .studio-v5 .v7-sync-hold p { margin:0; color:var(--v7-required,var(--ink)); }
+.lab-v5 .studio-v5 .v7-sync-hold p + p { margin-top:2px; color:var(--v7-muted,var(--muted)); }
 .agent-light-page .agent-brightness.v7-agent-brightness { flex-wrap:wrap; gap:12px 16px; padding-block:16px; }
 .agent-brightness .v7-agent-brightness-help { flex-basis:100%; margin:0; }
 /* Retained switches need their full English labels inside the existing rail. */

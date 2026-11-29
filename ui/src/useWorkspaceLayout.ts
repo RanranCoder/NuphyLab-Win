@@ -3,13 +3,14 @@ import type {CSSProperties} from "react";
 
 export type WorkspaceMeasure = {
   viewportWidth:number; viewportHeight:number; documentTop:number; gridWidth:number;
-  chromeHeight:number; auxiliaryHeight:number; aspectRatio:number;
+  chromeHeight:number; auxiliaryHeight:number; aspectRatio:number; reservedWidth?:number;
 };
 export function fitWorkspace(value:WorkspaceMeasure) {
   if(!Object.values(value).every(Number.isFinite)||value.aspectRatio<=0)
     return {mode:"flow" as const,availableHeight:0,keyboardWidth:0,keyboardHeight:0};
   const availableHeight=Math.max(0,Math.floor(value.viewportHeight-value.documentTop-32));
-  const columnWidth=Math.max(0,value.gridWidth-224-24);
+  const reserved=value.reservedWidth??248;
+  const columnWidth=Math.max(0,value.gridWidth-reserved);
   const remainingHeight=Math.max(0,availableHeight-Math.ceil(value.chromeHeight+value.auxiliaryHeight));
   const keyboardWidth=Math.floor(Math.min(columnWidth,remainingHeight*value.aspectRatio)*100)/100;
   const keyboardHeight=keyboardWidth/value.aspectRatio;
@@ -19,7 +20,7 @@ export function fitWorkspace(value:WorkspaceMeasure) {
 }
 
 // Read-only local geometry. No draft, settings, playback or output dependencies.
-export function useWorkspaceLayout({aspectRatio,enabled=true}:{aspectRatio:number;enabled?:boolean}) {
+export function useWorkspaceLayout({aspectRatio,enabled=true,reservedWidth=248}:{aspectRatio:number;enabled?:boolean;reservedWidth?:number}) {
   const gridRef=useRef<HTMLDivElement>(null),stageRef=useRef<HTMLDivElement>(null);
   const keyboardRef=useRef<HTMLDivElement>(null),auxiliaryRef=useRef<HTMLDivElement>(null);
   const headerRef=useRef<HTMLElement>(null);
@@ -37,7 +38,7 @@ export function useWorkspaceLayout({aspectRatio,enabled=true}:{aspectRatio:numbe
       // Absolute document reference: scrolling either pane must not change its cap.
       const documentTop=gridRect.top+window.scrollY;
       const input={viewportWidth:window.innerWidth,viewportHeight:window.innerHeight,documentTop,gridWidth:gridRect.width,
-        chromeHeight:Math.max(0,stageRect.height-keyboardRect.height),auxiliaryHeight:auxiliary.getBoundingClientRect().height,aspectRatio};
+        chromeHeight:Math.max(0,stageRect.height-keyboardRect.height),auxiliaryHeight:auxiliary.getBoundingClientRect().height,aspectRatio,reservedWidth};
       const fit=fitWorkspace(input);
       const environment=[input.viewportWidth,input.viewportHeight,Math.round(input.gridWidth),aspectRatio].join(':');
       if(current.current.mode==='split'&&fit.mode==='flow')rejectedEnvironment=environment;
@@ -73,7 +74,7 @@ export function useWorkspaceLayout({aspectRatio,enabled=true}:{aspectRatio:numbe
     document.fonts?.addEventListener('loadingdone',refresh);schedule();
     return()=>{disposed=true;window.cancelAnimationFrame(frame);resize?.disconnect();mutation?.disconnect();
       window.removeEventListener('resize',refresh);document.removeEventListener('scroll',schedule,true);document.fonts?.removeEventListener('loadingdone',refresh);};
-  },[aspectRatio,enabled]);
+  },[aspectRatio,enabled,reservedWidth]);
   const returnToKeyboard=useCallback(()=>{
     const stage=stageRef.current;if(!stage)return;
     stage.scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
